@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "RoomMember": {
+      "title": "RoomMember",
+      "description": "A member inside a couple's tree room",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the member"
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Display nickname chosen by the member (1-24 characters)"
+        },
+        "avatarColorIndex": {
+          "type": "integer",
+          "description": "Index (0-5) selecting the member's pastel avatar hue"
+        },
+        "lastWakeDate": {
+          "type": "string",
+          "description": "Local device date (YYYY-MM-DD) when the member last pressed Aku Bangun, or empty string"
+        }
+      },
+      "required": ["uid", "nickname", "avatarColorIndex", "lastWakeDate"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Short morning journal message attached to a wake-up press",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Author Firebase Auth UID"
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Author nickname at time of entry"
+        },
+        "message": {
+          "type": "string",
+          "description": "Short morning note (1-100 characters)"
+        },
+        "date": {
+          "type": "string",
+          "description": "Local date (YYYY-MM-DD) of the wake-up press"
+        },
+        "avatarColorIndex": {
+          "type": "integer",
+          "description": "Author pastel avatar index (0-5)"
+        }
+      },
+      "required": ["uid", "nickname", "message", "date", "avatarColorIndex"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Shared tree room for exactly 2 partners",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "6-character uppercase room code without confusing characters (O/0/I/1)"
+        },
+        "creatorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who created the room"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Array of 1 or 2 Firebase Auth UIDs belonging to the room"
+        },
+        "members": {
+          "type": "object",
+          "description": "Map of uid -> RoomMember objects"
+        },
+        "totalExp": {
+          "type": "integer",
+          "description": "Cumulative EXP earned by the couple for their shared tree"
+        },
+        "streak": {
+          "type": "integer",
+          "description": "Consecutive days where both partners pressed Aku Bangun"
+        },
+        "lastBothDate": {
+          "type": "string",
+          "description": "Local date (YYYY-MM-DD) when both partners most recently pressed on the same day"
+        },
+        "journalEntries": {
+          "type": "array",
+          "description": "Bounded recent list (up to 20) of JournalEntry objects"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "roomCode",
+        "creatorUid",
+        "memberUids",
+        "members",
+        "totalExp",
+        "streak",
+        "lastBothDate",
+        "journalEntries",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/Room"
+      },
+      "description": "Shared tree state document keyed by 6-character room code, accessible only by its 2 members (or joinable when member count < 2)."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Tumbuh Berdua",
+  "description": "Cozy couple tree-growing game with daily morning check-ins, shared streaks, and local reminders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,179 @@
+name: Android Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+      - "[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional semantic version (e.g. 1.0.0). Leave empty to auto-increment."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Signed Release APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve semantic version
+        id: version
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+        run: |
+          git fetch --tags --force
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+            SEMVER="${RAW_TAG#v}"
+            if ! echo "$SEMVER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Tag '$RAW_TAG' is not a valid semantic version (X.Y.Z or vX.Y.Z)."
+              exit 1
+            fi
+            echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+            echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+          elif [ -n "$MANUAL_VERSION" ]; then
+            SEMVER="${MANUAL_VERSION#v}"
+            if ! echo "$SEMVER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "Input version '$MANUAL_VERSION' is not a valid semantic version (X.Y.Z)."
+              exit 1
+            fi
+            echo "tag=v${SEMVER}" >> "$GITHUB_OUTPUT"
+            echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+          else
+            NEXT_VERSION=$(python3 -c '
+          import re, subprocess
+          tags = subprocess.check_output(["git", "tag", "--list"], text=True).splitlines()
+          versions = []
+          for t in tags:
+              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", t.strip())
+              if m:
+                  versions.append(tuple(int(x) for x in m.groups()))
+          if not versions:
+              print("1.0.0")
+          else:
+              major, minor, patch = max(versions)
+              patch += 1
+              if patch > 9:
+                  patch = 0
+                  minor += 1
+              if minor > 9:
+                  minor = 0
+                  major += 1
+              print(f"{major}.{minor}.{patch}")
+          ')
+            echo "tag=v${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+            echo "semver=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -noprompt -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Prepare release signing keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-android}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-$STORE_PASS}"
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          elif [ -f my-upload-key.jks.base64 ]; then
+            base64 -d my-upload-key.jks.base64 > "$KEYSTORE_FILE"
+          elif [ -f my-upload-key.jks ]; then
+            cp my-upload-key.jks "$KEYSTORE_FILE"
+          elif [ -f release.keystore.base64 ]; then
+            base64 -d release.keystore.base64 > "$KEYSTORE_FILE"
+          else
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE_FILE" \
+              -storepass "$STORE_PASS" -alias upload -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Tumbuh Berdua Release,O=TumbuhBerdua,C=ID"
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Restore google-services.json
+        run: |
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ]; then
+            echo "Restoring google-services.json from secret..."
+            echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 -d > app/google-services.json
+          elif [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json..."
+          elif [ -f google-services.json ]; then
+            echo "Copying root google-services.json to app/google-services.json..."
+            cp google-services.json app/google-services.json
+          elif [ -f app/google-services.json.base64 ]; then
+            echo "Restoring app/google-services.json from app/google-services.json.base64..."
+            base64 -d app/google-services.json.base64 > app/google-services.json
+          fi
+          test -s app/google-services.json
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
+
+      - name: Run Unit Tests & Assemble Signed Release APK
+        run: gradle :app:testDebugUnitTest :app:assembleRelease --stacktrace
+
+      - name: Package Versioned Release APK
+        env:
+          SEMVER: ${{ steps.version.outputs.semver }}
+        run: |
+          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "Signed release APK not found in app/build/outputs/apk/release/"
+            exit 1
+          fi
+          RELEASE_APK="tumbuh-berdua-v${SEMVER}-release.apk"
+          cp "$APK_PATH" "$RELEASE_APK"
+          echo "apk_file=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tumbuh-berdua-v${{ steps.version.outputs.semver }}-release-apk
+          path: tumbuh-berdua-v${{ steps.version.outputs.semver }}-release.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          SEMVER: ${{ steps.version.outputs.semver }}
+        run: |
+          RELEASE_APK="tumbuh-berdua-v${SEMVER}-release.apk"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RELEASE_APK" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$RELEASE_APK" \
+              --title "Tumbuh Berdua v${SEMVER}" \
+              --generate-notes \
+              --target "${GITHUB_SHA}"
+          fi

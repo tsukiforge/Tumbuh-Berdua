@@ -1,0 +1,334 @@
+package com.Tumbuhbersama.ui.tree
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
+import com.Tumbuhbersama.config.AmbientWeather
+import com.Tumbuhbersama.config.StreakMilestone
+import com.Tumbuhbersama.config.TreeConfig
+import com.Tumbuhbersama.data.RoomRepository
+import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.data.model.Room
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+
+sealed interface RoomUiState {
+    data object Loading : RoomUiState
+    data object Missing : RoomUiState
+    data class Ready(val room: Room) : RoomUiState
+    data class Error(val message: String) : RoomUiState
+}
+
+data class TreeScreenState(
+    val roomState: RoomUiState = RoomUiState.Loading,
+    val currentUserId: String = "",
+    val currentTime: LocalTime = LocalTime.now(),
+    val todayDate: LocalDate = LocalDate.now(),
+    val isPressing: Boolean = false,
+    val bannerMessage: String? = null,
+    val petalCelebrationKey: Int = 0,
+    val milestoneCelebration: StreakMilestone? = null,
+    val showMilestoneOverlay: Boolean = false,
+    val daysTogether: Long = 1L,
+    val ambientSoundEnabled: Boolean = true,
+    val ambientWeather: AmbientWeather = AmbientWeather.AUTO,
+)
+
+class TreeViewModel(
+    private val roomCode: String,
+    private val currentUserId: String,
+    private val roomRepository: RoomRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val ambientAudioEngine: MorningAmbientAudioEngine,
+) : ViewModel() {
+
+    private val _currentTime = MutableStateFlow(LocalTime.now())
+    private val _todayDate = MutableStateFlow(LocalDate.now())
+    private val _isPressing = MutableStateFlow(false)
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    private val _petalCelebrationKey = MutableStateFlow(0)
+    private val _milestoneCelebration = MutableStateFlow<StreakMilestone?>(null)
+    private val _showMilestoneOverlay = MutableStateFlow(false)
+    private var playedMorningEntryAmbience = false
+
+    private val roomFlow: StateFlow<RoomUiState> = roomRepository.observeRoom(roomCode)
+        .map<Room?, RoomUiState> { room ->
+            if (room == null) RoomUiState.Missing else RoomUiState.Ready(room)
+        }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing room $roomCode", rootError)
+            emit(RoomUiState.Error(rootError.localizedMessage ?: "Gagal memuat data ruangan."))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = RoomUiState.Loading,
+        )
+
+    private val clockAndActionFlow = combine(
+        _currentTime,
+        _todayDate,
+        _isPressing,
+        _bannerMessage,
+    ) { time, date, pressing, banner ->
+        ClockActionSnapshot(time, date, pressing, banner)
+    }
+
+    private val celebrationFlow = combine(
+        _petalCelebrationKey,
+        _milestoneCelebration,
+        _showMilestoneOverlay,
+        preferencesRepository.ambientSoundEnabledFlow,
+        preferencesRepository.ambientWeatherFlow,
+    ) { petalKey, milestone, showOverlay, soundEnabled, weather ->
+        CelebrationSnapshot(petalKey, milestone, showOverlay, soundEnabled, weather)
+    }
+
+    val uiState: StateFlow<TreeScreenState> = combine(
+        roomFlow,
+        clockAndActionFlow,
+        celebrationFlow,
+    ) { roomUi, clock, cel ->
+        val daysTogether = if (roomUi is RoomUiState.Ready) {
+            computeDaysTogether(roomUi.room, clock.date)
+        } else {
+            1L
+        }
+        TreeScreenState(
+            roomState = roomUi,
+            currentUserId = currentUserId,
+            currentTime = clock.time,
+            todayDate = clock.date,
+            isPressing = clock.pressing,
+            bannerMessage = clock.banner,
+            petalCelebrationKey = cel.petalKey,
+            milestoneCelebration = cel.milestone,
+            showMilestoneOverlay = cel.showOverlay,
+            daysTogether = daysTogether,
+            ambientSoundEnabled = cel.ambientSoundEnabled,
+            ambientWeather = cel.ambientWeather,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = TreeScreenState(currentUserId = currentUserId),
+    )
+
+    init {
+        startClockTicker()
+        observeStageAndMilestones()
+    }
+
+    private fun startClockTicker() {
+        viewModelScope.launch {
+            while (true) {
+                _currentTime.value = LocalTime.now()
+                _todayDate.value = LocalDate.now()
+                delay(CLOCK_POLL_MILLIS)
+            }
+        }
+    }
+
+    private fun observeStageAndMilestones() {
+        viewModelScope.launch {
+            roomFlow.collect { state ->
+                if (state is RoomUiState.Ready) {
+                    val room = state.room
+                    val today = LocalDate.now()
+                    val nowTime = LocalTime.now()
+                    val stage = TreeConfig.stageForExp(room.totalExp)
+                    val soundEnabled = preferencesRepository.ambientSoundEnabledFlow.first()
+                    val weather = preferencesRepository.ambientWeatherFlow.first()
+                    val lastStage = preferencesRepository.lastKnownStageFlow.first()
+
+                    if (!playedMorningEntryAmbience && soundEnabled &&
+                        (weather != AmbientWeather.AUTO || TreeConfig.isMorningAmbientTime(nowTime))
+                    ) {
+                        playedMorningEntryAmbience = true
+                        ambientAudioEngine.playEntryAmbience(
+                            stage = stage,
+                            isMorning = TreeConfig.isMorningAmbientTime(nowTime),
+                            weather = weather,
+                        )
+                    }
+
+                    if (lastStage >= 0 && stage.index > lastStage) {
+                        _petalCelebrationKey.value += 1
+                        _bannerMessage.value = "Selamat! Pohon naik ke tahap ${stage.subtitle} 🌸"
+                        if (soundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
+                            ambientAudioEngine.playMorningWakeCelebration(stageUpOrBonus = true)
+                        }
+                    }
+                    if (lastStage != stage.index) {
+                        preferencesRepository.saveLastKnownStage(stage.index)
+                    }
+
+                    val effectiveStreak = room.effectiveStreak(today)
+                    val daysTogether = computeDaysTogether(room, today)
+                    preferencesRepository.updateCachedCoupleMetrics(effectiveStreak, daysTogether)
+
+                    val milestone = TreeConfig.exactMilestoneForStreak(effectiveStreak)
+                        ?: TreeConfig.highestMilestoneForStreak(effectiveStreak)
+                    if (milestone != null && effectiveStreak >= milestone.daysThreshold) {
+                        val key = "${room.roomCode}_${milestone.daysThreshold}_$today"
+                        val celebrated = preferencesRepository.lastMilestoneCelebratedKeyFlow.first()
+                        if (celebrated != key) {
+                            preferencesRepository.saveMilestoneCelebratedKey(key)
+                            _milestoneCelebration.value = milestone
+                            _showMilestoneOverlay.value = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onTreeTapped() {
+        val currentState = uiState.value
+        if (!currentState.ambientSoundEnabled) return
+        val stage = (currentState.roomState as? RoomUiState.Ready)
+            ?.let { TreeConfig.stageForExp(it.room.totalExp) }
+            ?: TreeConfig.stageForExp(0L)
+        val isMorning = TreeConfig.isMorningAmbientTime(LocalTime.now())
+        ambientAudioEngine.playTreeInteraction(
+            stage = stage,
+            isMorning = isMorning,
+            weather = currentState.ambientWeather,
+        )
+    }
+
+    fun toggleAmbientSound() {
+        viewModelScope.launch {
+            val next = !uiState.value.ambientSoundEnabled
+            preferencesRepository.setAmbientSoundEnabled(next)
+            if (next) {
+                val weather = uiState.value.ambientWeather
+                val stage = (uiState.value.roomState as? RoomUiState.Ready)
+                    ?.let { TreeConfig.stageForExp(it.room.totalExp) }
+                    ?: TreeConfig.stageForExp(0L)
+                ambientAudioEngine.playTreeInteraction(
+                    stage = stage,
+                    isMorning = TreeConfig.isMorningAmbientTime(LocalTime.now()),
+                    weather = weather,
+                )
+                _bannerMessage.value = when (weather) {
+                    AmbientWeather.RAINY -> "Suara hujan diaktifkan 🌧️"
+                    AmbientWeather.NIGHT -> "Suara malam diaktifkan 🌙"
+                    AmbientWeather.AUTO -> "Suara alam pagi diaktifkan 🍃"
+                }
+            } else {
+                ambientAudioEngine.releaseAll()
+                _bannerMessage.value = "Suara suasana dimatikan 🔇"
+            }
+        }
+    }
+
+    fun pressWakeUp(journalNote: String, onSuccessClearNote: () -> Unit) {
+        val nowTime = LocalTime.now()
+        if (!TreeConfig.isWithinWakeWindow(nowTime)) {
+            _bannerMessage.value = "Jendela bangun aktif pukul 04:00–10:00 ya ☀️"
+            return
+        }
+        viewModelScope.launch {
+            _isPressing.value = true
+            _bannerMessage.value = null
+            val result = roomRepository.pressWakeUp(
+                roomCode = roomCode,
+                journalMessage = journalNote,
+                today = LocalDate.now(),
+            )
+            _isPressing.value = false
+            result
+                .onSuccess { outcome ->
+                    onSuccessClearNote()
+                    val stageUp = outcome.newStage.index > outcome.previousStage.index
+                    if (stageUp || outcome.unlockedBothBonus) {
+                        _petalCelebrationKey.value += 1
+                    }
+                    if (uiState.value.ambientSoundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
+                        ambientAudioEngine.playMorningWakeCelebration(
+                            stageUpOrBonus = stageUp || outcome.unlockedBothBonus,
+                        )
+                    }
+                    _bannerMessage.value = when {
+                        stageUp -> "Pohon tumbuh jadi ${outcome.newStage.subtitle}! +${outcome.gainedExp} EXP 🌸"
+                        outcome.unlockedBothBonus -> "Keduanya bangun! +${outcome.gainedExp} EXP (+1 bonus) 💕"
+                        else -> "Selamat pagi! +${outcome.gainedExp} EXP untuk pohon kalian 🌱"
+                    }
+                }
+                .onFailure { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Gagal menyiram pohon."
+                }
+        }
+    }
+
+    fun dismissBanner() {
+        _bannerMessage.value = null
+    }
+
+    fun dismissMilestoneOverlay() {
+        _showMilestoneOverlay.value = false
+    }
+
+    fun clearMissingRoom() {
+        viewModelScope.launch {
+            preferencesRepository.clearRoomCode()
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        ambientAudioEngine.releaseAll()
+    }
+
+    private fun computeDaysTogether(room: Room, today: LocalDate): Long {
+        val createdDate = room.createdAt
+            ?.toDate()
+            ?.toInstant()
+            ?.atZone(ZoneId.systemDefault())
+            ?.toLocalDate()
+            ?: return 1L
+        return (ChronoUnit.DAYS.between(createdDate, today) + 1L).coerceAtLeast(1L)
+    }
+
+    private data class ClockActionSnapshot(
+        val time: LocalTime,
+        val date: LocalDate,
+        val pressing: Boolean,
+        val banner: String?,
+    )
+
+    private data class CelebrationSnapshot(
+        val petalKey: Int,
+        val milestone: StreakMilestone?,
+        val showOverlay: Boolean,
+        val ambientSoundEnabled: Boolean,
+        val ambientWeather: AmbientWeather,
+    )
+
+    private companion object {
+        const val TAG = "TreeVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+        const val CLOCK_POLL_MILLIS = 15_000L
+    }
+}

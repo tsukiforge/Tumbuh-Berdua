@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft blush dawn sun halo behind sprout -->
+    <path
+        android:fillColor="#FFF1C6C3"
+        android:pathData="M54,48m-20,0a20,20 0,1 1,40 0a20,20 0,1 1,-40 0" />
+    <path
+        android:fillColor="#FFE39CA0"
+        android:pathData="M67,35m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+
+    <!-- Cozy sage hill mound -->
+    <path
+        android:fillColor="#FFA9BFA0"
+        android:pathData="M24,74 C36,64 72,64 84,74 C80,82 68,86 54,86 C40,86 28,82 24,74 Z" />
+
+    <!-- Delicate trunk / stem -->
+    <path
+        android:fillColor="#FF8B6B5A"
+        android:pathData="M52.2,71 L52.2,46 C52.2,44.5 55.8,44.5 55.8,46 L55.8,71 Z" />
+
+    <!-- Left twin sage leaf -->
+    <path
+        android:fillColor="#FF6F8F72"
+        android:pathData="M53,51 C44,51 35,44 34,34 C43,34 52,40 53,51 Z" />
+    <!-- Right twin sage leaf -->
+    <path
+        android:fillColor="#FF87A683"
+        android:pathData="M55,48 C64,48 73,41 74,31 C65,31 56,37 55,48 Z" />
+
+    <!-- Tiny cream leaf vein highlights -->
+    <path
+        android:strokeColor="#FFF6EFE2"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M52,49 C46,45 41,40 38,37" />
+    <path
+        android:strokeColor="#FFF6EFE2"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M56,46 C62,42 67,37 70,34" />
+</vector>

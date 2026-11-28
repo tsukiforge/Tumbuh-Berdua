@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cream_paper">#FFF6EFE2</color>
+    <color name="sage_mist">#FFA9BFA0</color>
+    <color name="sage_deep">#FF6F8F72</color>
+    <color name="blush_light">#FFF1C6C3</color>
+    <color name="blush_rose">#FFE39CA0</color>
+    <color name="trunk_brown">#FF8B6B5A</color>
+</resources>

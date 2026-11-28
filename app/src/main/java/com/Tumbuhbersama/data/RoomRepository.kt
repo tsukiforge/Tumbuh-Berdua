@@ -1,0 +1,384 @@
+package com.Tumbuhbersama.data
+
+import android.content.Context
+import com.Tumbuhbersama.config.TreeConfig
+import com.Tumbuhbersama.config.TreeStage
+import com.Tumbuhbersama.data.model.JournalEntry
+import com.Tumbuhbersama.data.model.Room
+import com.Tumbuhbersama.resolveFirestoreDatabaseId
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.time.LocalDate
+
+data class WakePressOutcome(
+    val gainedExp: Long,
+    val unlockedBothBonus: Boolean,
+    val newTotalExp: Long,
+    val newStage: TreeStage,
+    val previousStage: TreeStage,
+)
+
+class RoomRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(resolveFirestoreDatabaseId(context))
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
+    }
+
+    fun observeRoom(roomCode: String): Flow<Room?> = flow {
+        val uid = requireUserId()
+        val normalized = roomCode.trim().uppercase()
+        require(normalized.matches(ROOM_CODE_REGEX)) { "Kode ruangan tidak valid." }
+        val docRef = db.collection("rooms").document(normalized)
+        emitAll(
+            docRef.snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, docRef.path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun getRoomOnce(roomCode: String): Room? {
+        val normalized = roomCode.trim().uppercase()
+        if (!normalized.matches(ROOM_CODE_REGEX)) return null
+        if (auth.currentUser == null) return null
+        val docRef = db.collection("rooms").document(normalized)
+        return try {
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            null
+        }
+    }
+
+    suspend fun createRoom(nickname: String): Result<String> {
+        val cleanNick = nickname.trim().take(24)
+        if (cleanNick.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Nama panggilan tidak boleh kosong."))
+        }
+        var currentPath = "rooms"
+        return try {
+            val uid = requireUserId()
+            repeat(5) {
+                val candidate = TreeConfig.generateRoomCode()
+                val docRef = db.collection("rooms").document(candidate)
+                currentPath = docRef.path
+                val created = db.runTransaction { tx ->
+                    val snap = tx.get(docRef)
+                    if (snap.exists()) {
+                        return@runTransaction false
+                    }
+                    val payload = mapOf(
+                        "roomCode" to candidate,
+                        "creatorUid" to uid,
+                        "memberUids" to listOf(uid),
+                        "members" to mapOf(
+                            uid to mapOf(
+                                "uid" to uid,
+                                "nickname" to cleanNick,
+                                "avatarColorIndex" to 0L,
+                                "lastWakeDate" to "",
+                            )
+                        ),
+                        "totalExp" to 0L,
+                        "streak" to 0L,
+                        "lastBothDate" to "",
+                        "journalEntries" to emptyList<Map<String, Any>>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    tx.set(docRef, payload)
+                    true
+                }.await()
+                if (created) {
+                    return Result.success(candidate)
+                }
+            }
+            Result.failure(IllegalStateException("Gagal membuat kode ruangan unik. Coba lagi."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, currentPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinRoom(rawCode: String, nickname: String): Result<String> {
+        val code = rawCode.trim().uppercase()
+        val cleanNick = nickname.trim().take(24)
+        if (!code.matches(ROOM_CODE_REGEX)) {
+            return Result.failure(IllegalArgumentException("Kode ruangan harus 6 karakter huruf/angka."))
+        }
+        if (cleanNick.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Nama panggilan tidak boleh kosong."))
+        }
+        val docRef = db.collection("rooms").document(code)
+        return try {
+            val uid = requireUserId()
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("Ruangan $code tidak ditemukan.")
+                }
+                val room = snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: throw IllegalStateException("Data ruangan tidak dapat dibaca.")
+                if (uid in room.memberUids) {
+                    return@runTransaction
+                }
+                if (room.memberUids.size >= 2) {
+                    throw IllegalStateException("Ruangan $code sudah penuh (maksimal 2 orang).")
+                }
+                val existingFirstColor = room.members[room.memberUids.firstOrNull()]?.avatarColorIndex ?: 0L
+                val partnerColor = if (existingFirstColor == 0L) 1L else 0L
+                val updatedUids = room.memberUids + uid
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "memberUids" to updatedUids,
+                        "members.$uid" to mapOf(
+                            "uid" to uid,
+                            "nickname" to cleanNick,
+                            "avatarColorIndex" to partnerColor,
+                            "lastWakeDate" to "",
+                        ),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }.await()
+            Result.success(code)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun pressWakeUp(
+        roomCode: String,
+        journalMessage: String = "",
+        today: LocalDate = LocalDate.now(),
+    ): Result<WakePressOutcome> {
+        val code = roomCode.trim().uppercase()
+        if (!code.matches(ROOM_CODE_REGEX)) {
+            return Result.failure(IllegalArgumentException("Kode ruangan tidak valid."))
+        }
+        val cleanNote = journalMessage.trim().take(MAX_JOURNAL_CHARS)
+        val todayStr = today.toString()
+        val yesterdayStr = today.minusDays(1).toString()
+        val docRef = db.collection("rooms").document(code)
+
+        return try {
+            val uid = requireUserId()
+            val outcome = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                val room = snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: throw IllegalStateException("Ruangan tidak ditemukan.")
+                val me = room.memberOf(uid)
+                    ?: throw IllegalStateException("Kamu bukan anggota ruangan ini.")
+                if (me.lastWakeDate == todayStr) {
+                    throw IllegalStateException("Kamu sudah menekan Aku Bangun hari ini!")
+                }
+
+                val previousStage = TreeConfig.stageForExp(room.totalExp)
+                var gainedExp = TreeConfig.EXP_PER_PRESS
+                var unlockedBonus = false
+                var newStreak = room.streak
+                var newLastBothDate = room.lastBothDate
+
+                val partner = room.partnerOf(uid)
+                val partnerPressedToday = partner != null && partner.lastWakeDate == todayStr
+                if (partnerPressedToday && room.lastBothDate != todayStr) {
+                    gainedExp += TreeConfig.EXP_BOTH_BONUS
+                    unlockedBonus = true
+                    newLastBothDate = todayStr
+                    newStreak = if (room.lastBothDate == yesterdayStr) room.streak + 1L else 1L
+                }
+
+                val newTotalExp = room.totalExp + gainedExp
+                val newStage = TreeConfig.stageForExp(newTotalExp)
+
+                val updatePayload = mutableMapOf<String, Any>(
+                    "members.$uid.lastWakeDate" to todayStr,
+                    "totalExp" to newTotalExp,
+                    "streak" to newStreak,
+                    "lastBothDate" to newLastBothDate,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+
+                if (cleanNote.isNotEmpty()) {
+                    val newEntry = JournalEntry(
+                        uid = uid,
+                        nickname = me.nickname.ifBlank { "Pasangan" }.take(24),
+                        message = cleanNote,
+                        date = todayStr,
+                        avatarColorIndex = me.avatarColorIndex.coerceIn(0L, 5L),
+                    )
+                    val updatedEntries = (room.journalEntries + newEntry)
+                        .takeLast(MAX_JOURNAL_ENTRIES)
+                        .map { entry ->
+                            mapOf(
+                                "uid" to entry.uid,
+                                "nickname" to entry.nickname,
+                                "message" to entry.message,
+                                "date" to entry.date,
+                                "avatarColorIndex" to entry.avatarColorIndex,
+                            )
+                        }
+                    updatePayload["journalEntries"] = updatedEntries
+                }
+
+                tx.update(docRef, updatePayload)
+
+                WakePressOutcome(
+                    gainedExp = gainedExp,
+                    unlockedBothBonus = unlockedBonus,
+                    newTotalExp = newTotalExp,
+                    newStage = newStage,
+                    previousStage = previousStage,
+                )
+            }.await()
+            Result.success(outcome)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateNickname(roomCode: String, newNickname: String): Result<Unit> {
+        val code = roomCode.trim().uppercase()
+        val cleanNick = newNickname.trim().take(24)
+        if (!code.matches(ROOM_CODE_REGEX)) {
+            return Result.failure(IllegalArgumentException("Kode ruangan tidak valid."))
+        }
+        if (cleanNick.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Nama panggilan tidak boleh kosong."))
+        }
+        val docRef = db.collection("rooms").document(code)
+        return try {
+            val uid = requireUserId()
+            docRef.update(
+                mapOf(
+                    "members.$uid.nickname" to cleanNick,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveRoom(roomCode: String): Result<Unit> {
+        val code = roomCode.trim().uppercase()
+        if (!code.matches(ROOM_CODE_REGEX)) {
+            return Result.success(Unit)
+        }
+        val docRef = db.collection("rooms").document(code)
+        return try {
+            val uid = requireUserId()
+            db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) return@runTransaction
+                val room = snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return@runTransaction
+                if (uid !in room.memberUids) return@runTransaction
+
+                if (room.memberUids.size <= 1) {
+                    tx.delete(docRef)
+                } else {
+                    val remainingUids = room.memberUids.filter { it != uid }
+                    tx.update(
+                        docRef,
+                        mapOf(
+                            "memberUids" to remainingUids,
+                            "members.$uid" to FieldValue.delete(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyRoomPreservedAfterUpgrade(roomCode: String): Result<Room?> {
+        val code = roomCode.trim().uppercase()
+        if (!code.matches(ROOM_CODE_REGEX)) {
+            return Result.success(null)
+        }
+        val docRef = db.collection("rooms").document(code)
+        return try {
+            val uid = requireUserId()
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.success(null)
+            }
+            val room = snapshot.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (room != null && uid in room.memberUids) {
+                Result.success(room)
+            } else {
+                Result.failure(IllegalStateException("Keanggotaan ruangan tidak ditemukan setelah penautan."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        val ROOM_CODE_REGEX = Regex("^[A-HJ-NP-Z2-9]{6}$")
+        const val MAX_JOURNAL_CHARS = 100
+        const val MAX_JOURNAL_ENTRIES = 20
+    }
+}

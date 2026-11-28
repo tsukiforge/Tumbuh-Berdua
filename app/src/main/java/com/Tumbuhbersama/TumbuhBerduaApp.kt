@@ -1,0 +1,91 @@
+package com.Tumbuhbersama
+
+import android.app.Application
+import android.content.Context
+import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
+import com.Tumbuhbersama.data.RoomRepository
+import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.NotificationDispatcher
+import com.Tumbuhbersama.notifications.ReminderScheduler
+import com.google.firebase.FirebaseApp
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class AppContainer(application: Application) {
+    private val appContext = application.applicationContext
+    val isFirebaseConfigured: Boolean
+        get() = runCatching { FirebaseApp.getApps(appContext).isNotEmpty() }.getOrDefault(false)
+    val databaseId: String by lazy { resolveFirestoreDatabaseId(appContext) }
+    val firestoreOrNull: FirebaseFirestore? by lazy {
+        if (!isFirebaseConfigured) return@lazy null
+        val id = databaseId
+        runCatching {
+            if (id.isNotBlank() && id != "(default)") {
+                FirebaseFirestore.getInstance(id)
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+        }.recoverCatching {
+            FirebaseFirestore.getInstance()
+        }.getOrNull()
+    }
+    val firestore: FirebaseFirestore
+        get() = checkNotNull(firestoreOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val preferencesRepository: UserPreferencesRepository by lazy {
+        UserPreferencesRepository(appContext)
+    }
+    val roomRepositoryOrNull: RoomRepository? by lazy {
+        firestoreOrNull?.let { RoomRepository(it) }
+    }
+    val roomRepository: RoomRepository
+        get() = checkNotNull(roomRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val reminderScheduler: ReminderScheduler by lazy {
+        ReminderScheduler(appContext)
+    }
+    val ambientAudioEngine: MorningAmbientAudioEngine by lazy {
+        MorningAmbientAudioEngine()
+    }
+}
+
+internal fun resolveFirestoreDatabaseId(context: Context): String {
+    return runCatching {
+        val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
+        if (resId != 0) {
+            context.getString(resId).takeIf { it.isNotBlank() } ?: "(default)"
+        } else {
+            "(default)"
+        }
+    }.getOrDefault("(default)")
+}
+
+class TumbuhBerduaApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+        }
+        container = AppContainer(this)
+        runCatching {
+            NotificationDispatcher.ensureNotificationChannel(this)
+        }
+        if (!container.isFirebaseConfigured) {
+            return
+        }
+        appScope.launch {
+            runCatching {
+                val enabled = container.preferencesRepository.getEnabledReminderSlotsOnce()
+                container.reminderScheduler.syncEnabledSlots(enabled)
+            }
+        }
+    }
+}

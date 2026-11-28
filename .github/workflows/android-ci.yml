@@ -1,0 +1,254 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Build, Unit Test & Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "DEBUG_KEYSTORE_GENERATED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prepare release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-android}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-$STORE_PASS}"
+          KEYSTORE_FILE="${GITHUB_WORKSPACE}/my-upload-key.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          elif [ -f my-upload-key.jks.base64 ]; then
+            base64 -d my-upload-key.jks.base64 > "$KEYSTORE_FILE"
+          elif [ -f my-upload-key.jks ]; then
+            cp my-upload-key.jks "$KEYSTORE_FILE"
+          elif [ -f release.keystore.base64 ]; then
+            base64 -d release.keystore.base64 > "$KEYSTORE_FILE"
+          else
+            keytool -genkeypair -noprompt -keystore "$KEYSTORE_FILE" \
+              -storepass "$STORE_PASS" -alias upload -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Tumbuh Berdua Release,O=TumbuhBerdua,C=ID"
+            echo "RELEASE_KEYSTORE_GENERATED=true" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+      - name: Restore google-services.json
+        run: |
+          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" ]; then
+            echo "Restoring google-services.json from secret..."
+            echo "${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}" | base64 -d > app/google-services.json
+          elif [ -f app/google-services.json ]; then
+            echo "Using existing app/google-services.json..."
+          elif [ -f google-services.json ]; then
+            echo "Copying root google-services.json to app/google-services.json..."
+            cp google-services.json app/google-services.json
+          elif [ -f app/google-services.json.base64 ]; then
+            echo "Restoring app/google-services.json from app/google-services.json.base64..."
+            tr -d '\r' < app/google-services.json.base64 | base64 -d > app/google-services.json
+          fi
+          test -s app/google-services.json
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.3.1
+
+      - name: Compile, Run Unit Tests & Assemble Release APK
+        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
+
+      - name: Print signing fingerprints
+        if: always()
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER_CANDIDATES=""
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/build-tools" ]; then
+            APKSIGNER_CANDIDATES=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -Vr)
+          fi
+
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          DEBUG_SHA1="-"
+          DEBUG_SHA256="-"
+          RELEASE_SHA1="-"
+          RELEASE_SHA256="-"
+
+          # Convert a hex digest (with or without separators, any case) to AA:BB:CC:... uppercase.
+          format_digest() {
+            echo "$1" | tr -d ':[:space:]' | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//'
+          }
+
+          # Print SHA-1 / SHA-256 of the certificate that actually signed the given APK.
+          # Sets DIGEST_SHA1 and DIGEST_SHA256; returns non-zero when it cannot be read.
+          read_apk_digests() {
+            local apk="$1" certs
+            if ! certs=$("$APKSIGNER" verify --print-certs -v "$apk" 2>&1); then
+              echo "[$apk] apksigner gagal:"
+              echo "$certs" | head -n 5 | sed 's/^/    /'
+              return 1
+            fi
+            DIGEST_SHA1=$(format_digest "$(echo "$certs" | sed -n 's/^Signer #1 certificate SHA-1 digest: *//p' | head -n 1)")
+            DIGEST_SHA256=$(format_digest "$(echo "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: *//p' | head -n 1)")
+            [ -n "$DIGEST_SHA1" ] && [ -n "$DIGEST_SHA256" ]
+          }
+
+          report_variant() {
+            local variant="$1" apk
+            apk=$(ls app/build/outputs/apk/"$variant"/*.apk 2>/dev/null | head -n 1) || true
+            if [ -z "$apk" ]; then
+              echo "[$variant] Tidak ada APK di app/build/outputs/apk/$variant/, dilewati."
+              return 0
+            fi
+            echo "[$variant] Memeriksa $apk"
+            DIGEST_SHA1=""
+            DIGEST_SHA256=""
+            if read_apk_digests "$apk"; then
+              echo "[$variant] SHA-1   : $DIGEST_SHA1"
+              echo "[$variant] SHA-256 : $DIGEST_SHA256"
+              if [ "$variant" = "debug" ]; then
+                DEBUG_SHA1="$DIGEST_SHA1"
+                DEBUG_SHA256="$DIGEST_SHA256"
+              else
+                RELEASE_SHA1="$DIGEST_SHA1"
+                RELEASE_SHA256="$DIGEST_SHA256"
+              fi
+            else
+              echo "[$variant] Gagal membaca sertifikat APK, dilewati."
+            fi
+          }
+
+          FALLBACK=false
+          if [ -z "$APKSIGNER_CANDIDATES" ]; then
+            echo "apksigner tidak ditemukan, memakai fallback :app:signingReport."
+            FALLBACK=true
+          else
+            # Coba dari build-tools terbaru ke terlama: versi terbaru kadang menuntut JDK
+            # yang lebih baru daripada JDK build ini, sehingga gagal di runner.
+            for APKSIGNER in $APKSIGNER_CANDIDATES; do
+              echo "Menggunakan apksigner: $APKSIGNER"
+              report_variant debug
+              report_variant release
+              # Cukup satu varian yang berhasil: kalau apksigner bermasalah, keduanya gagal.
+              if [ "$DEBUG_SHA1" != "-" ] || [ "$RELEASE_SHA1" != "-" ]; then
+                break
+              fi
+              DEBUG_SHA1="-"
+              DEBUG_SHA256="-"
+              RELEASE_SHA1="-"
+              RELEASE_SHA256="-"
+            done
+            if [ "$DEBUG_SHA1" = "-" ] && [ "$RELEASE_SHA1" = "-" ]; then
+              echo "Tidak ada fingerprint yang bisa dibaca dari APK, memakai fallback :app:signingReport."
+              FALLBACK=true
+            fi
+          fi
+
+          if [ "$FALLBACK" = "true" ]; then
+            gradle :app:signingReport --console=plain > /tmp/signing-report.txt 2>&1 || true
+            awk '/^Variant: /{p=($0=="Variant: debug" || $0=="Variant: release")} p' /tmp/signing-report.txt
+          fi
+
+          {
+            echo "### Signing fingerprints (SHA-1 / SHA-256)"
+            echo ""
+            echo "| Variant | SHA-1 | SHA-256 |"
+            echo "| --- | --- | --- |"
+            echo "| debug | $DEBUG_SHA1 | $DEBUG_SHA256 |"
+            echo "| release | $RELEASE_SHA1 | $RELEASE_SHA256 |"
+            echo ""
+            if [ "$FALLBACK" = "true" ]; then
+              echo '> Fallback `:app:signingReport` dipakai; lihat nilai SHA-1/SHA-256 pada job log.'
+              echo ""
+            fi
+            echo "Daftarkan kedua nilai ini di Firebase > Project settings > app Android > Add fingerprint, lalu unduh google-services.json yang baru."
+            echo ""
+            if [ "${DEBUG_KEYSTORE_GENERATED:-false}" = "true" ] || [ "${RELEASE_KEYSTORE_GENERATED:-false}" = "true" ]; then
+              echo "> **PERINGATAN**: keystore dibuat acak untuk build ini. SHA berubah di setiap build sehingga login Google akan gagal. Simpan keystore tetap di GitHub Secrets: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_PASSWORD (dan debug.keystore.base64 untuk debug)."
+              echo ""
+            fi
+          } >> "$SUMMARY"
+      - name: Upload Release APK
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tumbuh-berdua-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+
+      - name: Compute next release version
+        id: version
+        if: success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: |
+          git fetch --tags --force
+          NEXT_VERSION=$(python3 - <<'PY'
+          import re, subprocess
+
+          tags = subprocess.check_output(["git", "tag", "--list"], text=True).splitlines()
+          versions = []
+          for t in tags:
+              m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", t.strip())
+              if m:
+                  versions.append(tuple(int(x) for x in m.groups()))
+
+          if not versions:
+              print("1.0.0")
+          else:
+              major, minor, patch = max(versions)
+              patch += 1
+              if patch > 9:
+                  patch = 0
+                  minor += 1
+              if minor > 9:
+                  minor = 0
+                  major += 1
+              print(f"{major}.{minor}.{patch}")
+          PY
+          )
+          echo "next=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.next }}
+        run: |
+          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          RELEASE_APK="tumbuh-berdua-v${VERSION}-release.apk"
+          cp "$APK_PATH" "$RELEASE_APK"
+          gh release create "v${VERSION}" "$RELEASE_APK" \
+            --title "Tumbuh Berdua v${VERSION}" \
+            --generate-notes \
+            --target "${GITHUB_SHA}"

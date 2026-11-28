@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidDateString(d) {
+      return d is string && (d == '' || d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'));
+    }
+
+    function isValidMember(m, expectedUid) {
+      return m is map &&
+             m.keys().hasOnly(['uid', 'nickname', 'avatarColorIndex', 'lastWakeDate']) &&
+             m.uid == expectedUid &&
+             m.nickname is string && m.nickname.size() >= 1 && m.nickname.size() <= 24 &&
+             m.avatarColorIndex is int && m.avatarColorIndex >= 0 && m.avatarColorIndex <= 5 &&
+             isValidDateString(m.lastWakeDate);
+    }
+
+    function isValidJournalEntry(entry) {
+      return entry is map &&
+             entry.keys().hasOnly(['uid', 'nickname', 'message', 'date', 'avatarColorIndex']) &&
+             entry.uid is string && entry.uid.size() >= 1 && entry.uid.size() <= 128 &&
+             entry.nickname is string && entry.nickname.size() >= 1 && entry.nickname.size() <= 24 &&
+             entry.message is string && entry.message.size() >= 1 && entry.message.size() <= 100 &&
+             isValidDateString(entry.date) && entry.date != '' &&
+             entry.avatarColorIndex is int && entry.avatarColorIndex >= 0 && entry.avatarColorIndex <= 5;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasOnly([
+               'roomCode',
+               'creatorUid',
+               'memberUids',
+               'members',
+               'totalExp',
+               'streak',
+               'lastBothDate',
+               'journalEntries',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             isValidRoomCode(data.roomCode) &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             data.members is map &&
+             data.members.keys().hasOnly(data.memberUids) &&
+             isValidMember(data.members[data.memberUids[0]], data.memberUids[0]) &&
+             (data.memberUids.size() == 1 || (
+               data.memberUids[0] != data.memberUids[1] &&
+               isValidMember(data.members[data.memberUids[1]], data.memberUids[1])
+             )) &&
+             data.totalExp is int && data.totalExp >= 0 &&
+             data.streak is int && data.streak >= 0 &&
+             isValidDateString(data.lastBothDate) &&
+             data.journalEntries is list &&
+             data.journalEntries.size() <= 20 &&
+             (data.journalEntries.size() == 0 || isValidJournalEntry(data.journalEntries[data.journalEntries.size() - 1])) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isAllowedRoomUpdate(oldData, newData) {
+      let uid = request.auth.uid;
+      let affected = newData.diff(oldData).affectedKeys();
+      return (
+        // Action 1: Join open 1-member room
+        (oldData.memberUids.size() == 1 &&
+         !(uid in oldData.memberUids) &&
+         newData.memberUids.size() == 2 &&
+         newData.memberUids[0] == oldData.memberUids[0] &&
+         newData.memberUids[1] == uid &&
+         newData.members[oldData.memberUids[0]] == oldData.members[oldData.memberUids[0]] &&
+         newData.totalExp == oldData.totalExp &&
+         newData.streak == oldData.streak &&
+         newData.lastBothDate == oldData.lastBothDate &&
+         newData.journalEntries == oldData.journalEntries &&
+         affected.hasOnly(['memberUids', 'members', 'updatedAt'])) ||
+        // Action 2: Member wake press (with optional journal entry) or profile update
+        (uid in oldData.memberUids &&
+         newData.memberUids == oldData.memberUids &&
+         (oldData.memberUids.size() == 1 ||
+          (oldData.memberUids[0] == uid
+            ? newData.members[oldData.memberUids[1]] == oldData.members[oldData.memberUids[1]]
+            : newData.members[oldData.memberUids[0]] == oldData.members[oldData.memberUids[0]])) &&
+         (
+           (newData.members[uid].lastWakeDate != '' &&
+            newData.members[uid].lastWakeDate != oldData.members[uid].lastWakeDate &&
+            newData.totalExp >= oldData.totalExp + 1 &&
+            newData.totalExp <= oldData.totalExp + 2 &&
+            (
+              (newData.lastBothDate == oldData.lastBothDate &&
+               newData.streak == oldData.streak &&
+               newData.totalExp == oldData.totalExp + 1) ||
+              (newData.lastBothDate != oldData.lastBothDate &&
+               newData.lastBothDate != '' &&
+               (newData.streak == 1 || newData.streak == oldData.streak + 1))
+            ) &&
+            (
+              newData.journalEntries == oldData.journalEntries ||
+              (newData.journalEntries.size() >= 1 &&
+               newData.journalEntries.size() <= oldData.journalEntries.size() + 1 &&
+               newData.journalEntries[newData.journalEntries.size() - 1].uid == uid)
+            ) &&
+            affected.hasOnly(['members', 'totalExp', 'streak', 'lastBothDate', 'journalEntries', 'updatedAt'])) ||
+           (newData.members[uid].lastWakeDate == oldData.members[uid].lastWakeDate &&
+            newData.totalExp == oldData.totalExp &&
+            newData.streak == oldData.streak &&
+            newData.lastBothDate == oldData.lastBothDate &&
+            newData.journalEntries == oldData.journalEntries &&
+            affected.hasOnly(['members', 'updatedAt']))
+         )) ||
+        // Action 3: Leave 2-member room
+        (uid in oldData.memberUids &&
+         oldData.memberUids.size() == 2 &&
+         newData.memberUids.size() == 1 &&
+         !(uid in newData.memberUids) &&
+         newData.memberUids[0] in oldData.memberUids &&
+         newData.members[newData.memberUids[0]] == oldData.members[oldData.memberUids[0]] &&
+         newData.totalExp == oldData.totalExp &&
+         newData.streak == oldData.streak &&
+         newData.lastBothDate == oldData.lastBothDate &&
+         newData.journalEntries == oldData.journalEntries &&
+         affected.hasOnly(['memberUids', 'members', 'updatedAt']))
+      );
+    }
+
+    match /rooms/{roomCode} {
+      allow get: if isSignedIn() &&
+                    isValidRoomCode(roomCode) &&
+                    (resource == null ||
+                     request.auth.uid in resource.data.memberUids ||
+                     resource.data.memberUids.size() < 2);
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidRoom(request.resource.data) &&
+                       request.resource.data.roomCode == roomCode &&
+                       request.resource.data.creatorUid == request.auth.uid &&
+                       request.resource.data.memberUids == [request.auth.uid] &&
+                       request.resource.data.totalExp == 0 &&
+                       request.resource.data.streak == 0 &&
+                       request.resource.data.lastBothDate == '' &&
+                       request.resource.data.journalEntries == [];
+
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidRoom(request.resource.data) &&
+                       request.resource.data.roomCode == resource.data.roomCode &&
+                       request.resource.data.creatorUid == resource.data.creatorUid &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       isAllowedRoomUpdate(resource.data, request.resource.data);
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       request.auth.uid in resource.data.memberUids &&
+                       resource.data.memberUids.size() == 1;
+    }
+  }
+}
