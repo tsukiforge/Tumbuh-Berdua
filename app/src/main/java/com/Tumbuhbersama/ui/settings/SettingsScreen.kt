@@ -7,6 +7,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forest
 import androidx.compose.material.icons.rounded.LocalCafe
@@ -43,6 +50,7 @@ import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +64,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -72,13 +81,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderSlot
+import com.Tumbuhbersama.ui.auth.deleteAccount
 import com.Tumbuhbersama.ui.auth.signOut
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,6 +113,7 @@ fun SettingsScreen(
 
     var nicknameDraft by rememberSaveable { mutableStateOf("") }
     var nickInitialized by rememberSaveable { mutableStateOf(false) }
+    var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
     val openExternalLink: (String) -> Unit = { url ->
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -126,6 +142,29 @@ fun SettingsScreen(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
         }
+    }
+
+    if (showDeleteAccountDialog) {
+        DeleteAccountConfirmDialog(
+            isBusy = state.isDeletingAccount,
+            onDismiss = { showDeleteAccountDialog = false },
+            onConfirm = {
+                deleteAccount(
+                    context = context,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onBeforeDelete = { viewModel.purgeAccountData() },
+                    onDeleted = {
+                        showDeleteAccountDialog = false
+                        onSignedOut()
+                    },
+                    onError = { message ->
+                        showDeleteAccountDialog = false
+                        viewModel.reportStatus(message)
+                    },
+                )
+            },
+        )
     }
 
     Scaffold(
@@ -571,6 +610,35 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Keluar Akun Google")
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Text(
+                            text = "Hapus akun akan menghapus akun ini beserta datanya secara permanen. Tindakan ini tidak bisa dibatalkan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        OutlinedButton(
+                            onClick = { showDeleteAccountDialog = true },
+                            enabled = !state.isBusy && !state.isDeletingAccount,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("delete_account_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Hapus Akun")
+                        }
                     }
                 }
 
@@ -679,6 +747,139 @@ private fun SupportRow(
                 modifier = Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+private const val DELETE_DIALOG_ANIMATION_MILLIS = 220
+
+@Composable
+private fun DeleteAccountConfirmDialog(
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var contentVisible by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { contentVisible = true }
+
+    val closeDialog: () -> Unit = {
+        if (!isBusy && !closing) {
+            closing = true
+            contentVisible = false
+            scope.launch {
+                delay(DELETE_DIALOG_ANIMATION_MILLIS.toLong())
+                onDismiss()
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = closeDialog,
+        properties = DialogProperties(
+            dismissOnBackPress = !isBusy,
+            dismissOnClickOutside = !isBusy,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedVisibility(
+                visible = contentVisible,
+                enter = scaleIn(
+                    initialScale = 0.55f,
+                    animationSpec = tween(DELETE_DIALOG_ANIMATION_MILLIS),
+                ) + fadeIn(animationSpec = tween(DELETE_DIALOG_ANIMATION_MILLIS)),
+                exit = scaleOut(
+                    targetScale = 0.55f,
+                    animationSpec = tween(DELETE_DIALOG_ANIMATION_MILLIS),
+                ) + fadeOut(animationSpec = tween(DELETE_DIALOG_ANIMATION_MILLIS)),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .widthIn(max = 420.dp)
+                        .testTag("delete_account_dialog"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteForever,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = "Hapus akun?",
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                        }
+                        Text(
+                            text = "Akun ini akan dihapus permanen. Ruangan yang hanya berisi kamu ikut dihapus, sedangkan ruangan bersama pasangan tetap aman untuk pasanganmu. Data di perangkat ini juga dibersihkan.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (isBusy) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                                Text(
+                                    text = "Menghapus akun...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = closeDialog,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("delete_account_cancel_button"),
+                            ) {
+                                Text("Tidak")
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onConfirm,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier.testTag("delete_account_confirm_button"),
+                            ) {
+                                Text("Ya, Hapus")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

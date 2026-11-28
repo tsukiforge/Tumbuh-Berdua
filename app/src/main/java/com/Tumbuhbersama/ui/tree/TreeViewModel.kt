@@ -30,8 +30,21 @@ import java.time.temporal.ChronoUnit
 sealed interface RoomUiState {
     data object Loading : RoomUiState
     data object Missing : RoomUiState
+    data object NotMember : RoomUiState
     data class Ready(val room: Room) : RoomUiState
     data class Error(val message: String) : RoomUiState
+}
+
+/**
+ * Resolves how a room document should be presented to the signed-in account. Firestore rules
+ * allow reading an open one-member room so a partner can join with the code, so reading alone
+ * is not proof of membership.
+ */
+internal fun roomUiStateFor(room: Room?, currentUserId: String): RoomUiState = when {
+    room == null -> RoomUiState.Missing
+    currentUserId.isBlank() -> RoomUiState.Missing
+    currentUserId !in room.memberUids -> RoomUiState.NotMember
+    else -> RoomUiState.Ready(room)
 }
 
 data class TreeScreenState(
@@ -67,9 +80,7 @@ class TreeViewModel(
     private var playedMorningEntryAmbience = false
 
     private val roomFlow: StateFlow<RoomUiState> = roomRepository.observeRoom(roomCode)
-        .map<Room?, RoomUiState> { room ->
-            if (room == null) RoomUiState.Missing else RoomUiState.Ready(room)
-        }
+        .map<Room?, RoomUiState> { room -> roomUiStateFor(room, currentUserId) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -152,6 +163,11 @@ class TreeViewModel(
     private fun observeStageAndMilestones() {
         viewModelScope.launch {
             roomFlow.collect { state ->
+                if (state is RoomUiState.Missing || state is RoomUiState.NotMember) {
+                    // The remembered code no longer belongs to this account: drop it so the next
+                    // launch opens the home screen instead of retrying this room forever.
+                    preferencesRepository.clearRoomCode(currentUserId)
+                }
                 if (state is RoomUiState.Ready) {
                     val room = state.room
                     val today = LocalDate.now()
@@ -159,7 +175,7 @@ class TreeViewModel(
                     val stage = TreeConfig.stageForExp(room.totalExp)
                     val soundEnabled = preferencesRepository.ambientSoundEnabledFlow.first()
                     val weather = preferencesRepository.ambientWeatherFlow.first()
-                    val lastStage = preferencesRepository.lastKnownStageFlow.first()
+                    val lastStage = preferencesRepository.lastKnownStageFlow(currentUserId).first()
 
                     if (!playedMorningEntryAmbience && soundEnabled &&
                         (weather != AmbientWeather.AUTO || TreeConfig.isMorningAmbientTime(nowTime))
@@ -180,20 +196,20 @@ class TreeViewModel(
                         }
                     }
                     if (lastStage != stage.index) {
-                        preferencesRepository.saveLastKnownStage(stage.index)
+                        preferencesRepository.saveLastKnownStage(currentUserId, stage.index)
                     }
 
                     val effectiveStreak = room.effectiveStreak(today)
                     val daysTogether = computeDaysTogether(room, today)
-                    preferencesRepository.updateCachedCoupleMetrics(effectiveStreak, daysTogether)
+                    preferencesRepository.updateCachedCoupleMetrics(currentUserId, effectiveStreak, daysTogether)
 
                     val milestone = TreeConfig.exactMilestoneForStreak(effectiveStreak)
                         ?: TreeConfig.highestMilestoneForStreak(effectiveStreak)
                     if (milestone != null && effectiveStreak >= milestone.daysThreshold) {
                         val key = "${room.roomCode}_${milestone.daysThreshold}_$today"
-                        val celebrated = preferencesRepository.lastMilestoneCelebratedKeyFlow.first()
+                        val celebrated = preferencesRepository.lastMilestoneCelebratedKeyFlow(currentUserId).first()
                         if (celebrated != key) {
-                            preferencesRepository.saveMilestoneCelebratedKey(key)
+                            preferencesRepository.saveMilestoneCelebratedKey(currentUserId, key)
                             _milestoneCelebration.value = milestone
                             _showMilestoneOverlay.value = true
                         }
@@ -292,7 +308,7 @@ class TreeViewModel(
 
     fun clearMissingRoom() {
         viewModelScope.launch {
-            preferencesRepository.clearRoomCode()
+            preferencesRepository.clearRoomCode(currentUserId)
         }
     }
 

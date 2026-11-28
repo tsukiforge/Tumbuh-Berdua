@@ -27,6 +27,7 @@ data class HomeUiState(
 }
 
 class HomeViewModel(
+    private val currentUserId: String,
     private val roomRepository: RoomRepository,
     private val preferencesRepository: UserPreferencesRepository,
 ) : ViewModel() {
@@ -35,9 +36,9 @@ class HomeViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<HomeUiState> = combine(
-        preferencesRepository.nicknameFlow,
-        preferencesRepository.cachedBestStreakFlow,
-        preferencesRepository.cachedDaysTogetherFlow,
+        preferencesRepository.nicknameFlow(currentUserId),
+        preferencesRepository.cachedBestStreakFlow(currentUserId),
+        preferencesRepository.cachedDaysTogetherFlow(currentUserId),
         _isLoading,
         _errorMessage,
     ) { nickname, bestStreak, daysTogether, loading, error ->
@@ -67,12 +68,12 @@ class HomeViewModel(
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
-            preferencesRepository.saveNickname(nick)
+            preferencesRepository.saveNickname(currentUserId, nick)
             val result = roomRepository.createRoom(nick)
             _isLoading.value = false
             result
                 .onSuccess { code ->
-                    preferencesRepository.saveRoomCode(code)
+                    preferencesRepository.saveRoomCode(currentUserId, code)
                     onJoined(code)
                 }
                 .onFailure { err ->
@@ -95,12 +96,12 @@ class HomeViewModel(
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
-            preferencesRepository.saveNickname(nick)
+            preferencesRepository.saveNickname(currentUserId, nick)
             val result = roomRepository.joinRoom(code, nick)
             _isLoading.value = false
             result
                 .onSuccess { joinedCode ->
-                    preferencesRepository.saveRoomCode(joinedCode)
+                    preferencesRepository.saveRoomCode(currentUserId, joinedCode)
                     onJoined(joinedCode)
                 }
                 .onFailure { err ->

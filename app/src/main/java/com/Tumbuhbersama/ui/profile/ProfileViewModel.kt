@@ -27,6 +27,7 @@ data class ProfileUiState(
 )
 
 class ProfileViewModel(
+    private val currentUserId: String,
     private val roomRepository: RoomRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -39,10 +40,10 @@ class ProfileViewModel(
     private val authStateFlow = observeAuthAccountFlow(auth)
 
     private val prefsFlow = combine(
-        preferencesRepository.nicknameFlow,
-        preferencesRepository.roomCodeFlow,
-        preferencesRepository.cachedBestStreakFlow,
-        preferencesRepository.cachedDaysTogetherFlow,
+        preferencesRepository.nicknameFlow(currentUserId),
+        preferencesRepository.roomCodeFlow(currentUserId),
+        preferencesRepository.cachedBestStreakFlow(currentUserId),
+        preferencesRepository.cachedDaysTogetherFlow(currentUserId),
     ) { nickname, roomCode, bestStreak, daysTogether ->
         ProfilePrefsSnapshot(nickname, roomCode, bestStreak, daysTogether)
     }
@@ -75,7 +76,7 @@ class ProfileViewModel(
 
     fun onLinkSucceeded() {
         viewModelScope.launch {
-            val roomCode = preferencesRepository.getRoomCodeOnce()
+            val roomCode = preferencesRepository.getRoomCodeOnce(currentUserId)
             val message = if (roomCode.isNotBlank()) {
                 val verification = roomRepository.verifyRoomPreservedAfterUpgrade(roomCode)
                 val preservedRoom = verification.getOrNull()

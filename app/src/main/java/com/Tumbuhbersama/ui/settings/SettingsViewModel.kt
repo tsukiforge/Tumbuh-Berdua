@@ -24,10 +24,12 @@ data class SettingsUiState(
     val ambientSoundEnabled: Boolean = true,
     val ambientWeather: AmbientWeather = AmbientWeather.AUTO,
     val isBusy: Boolean = false,
+    val isDeletingAccount: Boolean = false,
     val statusMessage: String? = null,
 )
 
 class SettingsViewModel(
+    private val currentUserId: String,
     private val roomRepository: RoomRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val reminderScheduler: ReminderScheduler,
@@ -38,8 +40,8 @@ class SettingsViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
 
     private val prefsFlow = combine(
-        preferencesRepository.roomCodeFlow,
-        preferencesRepository.nicknameFlow,
+        preferencesRepository.roomCodeFlow(currentUserId),
+        preferencesRepository.nicknameFlow(currentUserId),
         preferencesRepository.enabledReminderIdsFlow,
         preferencesRepository.ambientSoundEnabledFlow,
         preferencesRepository.ambientWeatherFlow,
@@ -47,11 +49,14 @@ class SettingsViewModel(
         SettingsPrefsSnapshot(roomCode, nickname, enabledIds, ambientEnabled, ambientWeather)
     }
 
+    private val _isDeletingAccount = MutableStateFlow(false)
+
     val uiState: StateFlow<SettingsUiState> = combine(
         prefsFlow,
         _isBusy,
+        _isDeletingAccount,
         _statusMessage,
-    ) { prefs, busy, status ->
+    ) { prefs, busy, deleting, status ->
         SettingsUiState(
             roomCode = prefs.roomCode,
             nickname = prefs.nickname,
@@ -59,6 +64,7 @@ class SettingsViewModel(
             ambientSoundEnabled = prefs.ambientEnabled,
             ambientWeather = prefs.ambientWeather,
             isBusy = busy,
+            isDeletingAccount = deleting,
             statusMessage = status,
         )
     }.stateIn(
@@ -127,8 +133,8 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            preferencesRepository.saveNickname(clean)
-            val code = preferencesRepository.getRoomCodeOnce()
+            preferencesRepository.saveNickname(currentUserId, clean)
+            val code = preferencesRepository.getRoomCodeOnce(currentUserId)
             if (code.isNotBlank()) {
                 val res = roomRepository.updateNickname(code, clean)
                 _statusMessage.value = if (res.isSuccess) {
@@ -146,11 +152,11 @@ class SettingsViewModel(
     fun leaveRoom(onLeft: () -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true
-            val code = preferencesRepository.getRoomCodeOnce()
+            val code = preferencesRepository.getRoomCodeOnce(currentUserId)
             if (code.isNotBlank()) {
                 roomRepository.leaveRoom(code)
             }
-            preferencesRepository.clearRoomCode()
+            preferencesRepository.clearRoomCode(currentUserId)
             _isBusy.value = false
             onLeft()
         }
@@ -158,6 +164,30 @@ class SettingsViewModel(
 
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun reportStatus(message: String) {
+        _statusMessage.value = message
+    }
+
+    /**
+     * Deletes the room data owned by this account and clears the local session. The Firebase
+     * account itself is removed afterwards by the sign-in helper, once reauthentication succeeds.
+     */
+    suspend fun purgeAccountData(): Result<Unit> {
+        _isDeletingAccount.value = true
+        return try {
+            val code = preferencesRepository.getRoomCodeOnce(currentUserId)
+            val result = roomRepository.deleteAccountData(knownRoomCode = code)
+            if (result.isSuccess) {
+                ReminderSlot.entries.forEach { reminderScheduler.cancelSlot(it) }
+                ambientAudioEngine.releaseAll()
+                preferencesRepository.clearUserData(currentUserId)
+            }
+            result
+        } finally {
+            _isDeletingAccount.value = false
+        }
     }
 
     private data class SettingsPrefsSnapshot(

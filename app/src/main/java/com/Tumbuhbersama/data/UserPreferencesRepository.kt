@@ -18,46 +18,63 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "tumbuh_berdua_prefs")
 
+/**
+ * Stores user preferences in DataStore.
+ *
+ * Room code, nickname and per-room caches are scoped to the signed-in Firebase uid so one
+ * account can never inherit the room of another account that used the same device. Device
+ * level preferences (reminders, ambient sound) stay shared.
+ */
 class UserPreferencesRepository(private val context: Context) {
 
     private object Keys {
-        val ROOM_CODE = stringPreferencesKey("room_code")
-        val NICKNAME = stringPreferencesKey("nickname")
+        // Device-wide preferences, independent of the signed-in account.
         val ENABLED_REMINDERS = stringSetPreferencesKey("enabled_reminders")
-        val LAST_KNOWN_STAGE = intPreferencesKey("last_known_stage")
-        val LAST_MILESTONE_CELEBRATED_KEY = stringPreferencesKey("last_milestone_celebrated_key")
-        val CACHED_BEST_STREAK = longPreferencesKey("cached_best_streak")
-        val CACHED_DAYS_TOGETHER = longPreferencesKey("cached_days_together")
         val AMBIENT_SOUND_ENABLED = booleanPreferencesKey("ambient_sound_enabled")
         val AMBIENT_WEATHER = stringPreferencesKey("ambient_weather")
+
+        // Keys written by older builds that kept a single account-agnostic session.
+        val LEGACY_ROOM_CODE = stringPreferencesKey("room_code")
+        val LEGACY_NICKNAME = stringPreferencesKey("nickname")
+        val LEGACY_LAST_KNOWN_STAGE = intPreferencesKey("last_known_stage")
+        val LEGACY_LAST_MILESTONE = stringPreferencesKey("last_milestone_celebrated_key")
+        val LEGACY_BEST_STREAK = longPreferencesKey("cached_best_streak")
+        val LEGACY_DAYS_TOGETHER = longPreferencesKey("cached_days_together")
+
+        fun roomCode(uid: String) = stringPreferencesKey("room_code_$uid")
+        fun nickname(uid: String) = stringPreferencesKey("nickname_$uid")
+        fun lastKnownStage(uid: String) = intPreferencesKey("last_known_stage_$uid")
+        fun lastMilestone(uid: String) = stringPreferencesKey("last_milestone_celebrated_key_$uid")
+        fun bestStreak(uid: String) = longPreferencesKey("cached_best_streak_$uid")
+        fun daysTogether(uid: String) = longPreferencesKey("cached_days_together_$uid")
     }
 
-    val roomCodeFlow: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.ROOM_CODE].orEmpty()
+    fun roomCodeFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.roomCode(uid)] ?: prefs[Keys.LEGACY_ROOM_CODE].orEmpty()
     }
 
-    val nicknameFlow: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.NICKNAME].orEmpty()
+    fun nicknameFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.nickname(uid)] ?: prefs[Keys.LEGACY_NICKNAME].orEmpty()
+    }
+
+    fun lastKnownStageFlow(uid: String): Flow<Int> = context.dataStore.data.map { prefs ->
+        prefs[Keys.lastKnownStage(uid)] ?: prefs[Keys.LEGACY_LAST_KNOWN_STAGE] ?: -1
+    }
+
+    fun lastMilestoneCelebratedKeyFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.lastMilestone(uid)] ?: prefs[Keys.LEGACY_LAST_MILESTONE].orEmpty()
+    }
+
+    fun cachedBestStreakFlow(uid: String): Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[Keys.bestStreak(uid)] ?: prefs[Keys.LEGACY_BEST_STREAK] ?: 0L
+    }
+
+    fun cachedDaysTogetherFlow(uid: String): Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[Keys.daysTogether(uid)] ?: prefs[Keys.LEGACY_DAYS_TOGETHER] ?: 0L
     }
 
     val enabledReminderIdsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
         prefs[Keys.ENABLED_REMINDERS] ?: setOf(ReminderSlot.MORNING_MAIN.id)
-    }
-
-    val lastKnownStageFlow: Flow<Int> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LAST_KNOWN_STAGE] ?: -1
-    }
-
-    val lastMilestoneCelebratedKeyFlow: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[Keys.LAST_MILESTONE_CELEBRATED_KEY].orEmpty()
-    }
-
-    val cachedBestStreakFlow: Flow<Long> = context.dataStore.data.map { prefs ->
-        prefs[Keys.CACHED_BEST_STREAK] ?: 0L
-    }
-
-    val cachedDaysTogetherFlow: Flow<Long> = context.dataStore.data.map { prefs ->
-        prefs[Keys.CACHED_DAYS_TOGETHER] ?: 0L
     }
 
     val ambientSoundEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -68,31 +85,77 @@ class UserPreferencesRepository(private val context: Context) {
         AmbientWeather.fromId(prefs[Keys.AMBIENT_WEATHER])
     }
 
-    suspend fun getRoomCodeOnce(): String = roomCodeFlow.first()
+    suspend fun getRoomCodeOnce(uid: String): String = roomCodeFlow(uid).first()
 
-    suspend fun getNicknameOnce(): String = nicknameFlow.first()
+    suspend fun getNicknameOnce(uid: String): String = nicknameFlow(uid).first()
 
     suspend fun getEnabledReminderSlotsOnce(): Set<ReminderSlot> {
         val ids = enabledReminderIdsFlow.first()
         return ReminderSlot.entries.filter { it.id in ids }.toSet()
     }
 
-    suspend fun saveRoomCode(roomCode: String) {
+    /**
+     * Moves the single shared session written by older builds onto [uid].
+     *
+     * Runs once: the legacy keys are removed afterwards, so a different account signing in
+     * later on the same device starts empty instead of inheriting someone else's room.
+     */
+    suspend fun adoptLegacySession(uid: String) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            prefs[Keys.ROOM_CODE] = roomCode.trim().uppercase()
+            val legacyRoomCode = prefs[Keys.LEGACY_ROOM_CODE]
+            if (legacyRoomCode != null) {
+                if (Keys.roomCode(uid) !in prefs) prefs[Keys.roomCode(uid)] = legacyRoomCode
+                prefs.remove(Keys.LEGACY_ROOM_CODE)
+            }
+            val legacyNickname = prefs[Keys.LEGACY_NICKNAME]
+            if (legacyNickname != null) {
+                if (Keys.nickname(uid) !in prefs) prefs[Keys.nickname(uid)] = legacyNickname
+                prefs.remove(Keys.LEGACY_NICKNAME)
+            }
+            val legacyStage = prefs[Keys.LEGACY_LAST_KNOWN_STAGE]
+            if (legacyStage != null) {
+                if (Keys.lastKnownStage(uid) !in prefs) prefs[Keys.lastKnownStage(uid)] = legacyStage
+                prefs.remove(Keys.LEGACY_LAST_KNOWN_STAGE)
+            }
+            val legacyMilestone = prefs[Keys.LEGACY_LAST_MILESTONE]
+            if (legacyMilestone != null) {
+                if (Keys.lastMilestone(uid) !in prefs) prefs[Keys.lastMilestone(uid)] = legacyMilestone
+                prefs.remove(Keys.LEGACY_LAST_MILESTONE)
+            }
+            val legacyBestStreak = prefs[Keys.LEGACY_BEST_STREAK]
+            if (legacyBestStreak != null) {
+                if (Keys.bestStreak(uid) !in prefs) prefs[Keys.bestStreak(uid)] = legacyBestStreak
+                prefs.remove(Keys.LEGACY_BEST_STREAK)
+            }
+            val legacyDaysTogether = prefs[Keys.LEGACY_DAYS_TOGETHER]
+            if (legacyDaysTogether != null) {
+                if (Keys.daysTogether(uid) !in prefs) prefs[Keys.daysTogether(uid)] = legacyDaysTogether
+                prefs.remove(Keys.LEGACY_DAYS_TOGETHER)
+            }
         }
     }
 
-    suspend fun clearRoomCode() {
+    suspend fun saveRoomCode(uid: String, roomCode: String) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            prefs.remove(Keys.ROOM_CODE)
-            prefs.remove(Keys.LAST_KNOWN_STAGE)
+            prefs[Keys.roomCode(uid)] = roomCode.trim().uppercase()
         }
     }
 
-    suspend fun saveNickname(nickname: String) {
+    suspend fun clearRoomCode(uid: String) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            prefs[Keys.NICKNAME] = nickname.trim().take(24)
+            prefs.remove(Keys.roomCode(uid))
+            prefs.remove(Keys.lastKnownStage(uid))
+            prefs.remove(Keys.lastMilestone(uid))
+        }
+    }
+
+    suspend fun saveNickname(uid: String, nickname: String) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.nickname(uid)] = nickname.trim().take(24)
         }
     }
 
@@ -107,23 +170,26 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveLastKnownStage(stageIndex: Int) {
+    suspend fun saveLastKnownStage(uid: String, stageIndex: Int) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            prefs[Keys.LAST_KNOWN_STAGE] = stageIndex
+            prefs[Keys.lastKnownStage(uid)] = stageIndex
         }
     }
 
-    suspend fun saveMilestoneCelebratedKey(key: String) {
+    suspend fun saveMilestoneCelebratedKey(uid: String, key: String) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            prefs[Keys.LAST_MILESTONE_CELEBRATED_KEY] = key
+            prefs[Keys.lastMilestone(uid)] = key
         }
     }
 
-    suspend fun updateCachedCoupleMetrics(bestStreak: Long, daysTogether: Long) {
+    suspend fun updateCachedCoupleMetrics(uid: String, bestStreak: Long, daysTogether: Long) {
+        if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
-            val currentBest = prefs[Keys.CACHED_BEST_STREAK] ?: 0L
-            prefs[Keys.CACHED_BEST_STREAK] = maxOf(currentBest, bestStreak)
-            prefs[Keys.CACHED_DAYS_TOGETHER] = maxOf(0L, daysTogether)
+            val currentBest = prefs[Keys.bestStreak(uid)] ?: 0L
+            prefs[Keys.bestStreak(uid)] = maxOf(currentBest, bestStreak)
+            prefs[Keys.daysTogether(uid)] = maxOf(0L, daysTogether)
         }
     }
 
@@ -136,6 +202,19 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setAmbientWeather(weather: AmbientWeather) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AMBIENT_WEATHER] = weather.id
+        }
+    }
+
+    /** Removes every preference that belongs to [uid], used when the account is deleted. */
+    suspend fun clearUserData(uid: String) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.roomCode(uid))
+            prefs.remove(Keys.nickname(uid))
+            prefs.remove(Keys.lastKnownStage(uid))
+            prefs.remove(Keys.lastMilestone(uid))
+            prefs.remove(Keys.bestStreak(uid))
+            prefs.remove(Keys.daysTogether(uid))
         }
     }
 }

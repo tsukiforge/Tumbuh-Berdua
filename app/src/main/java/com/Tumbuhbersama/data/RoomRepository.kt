@@ -348,6 +348,60 @@ class RoomRepository(
         }
     }
 
+    /**
+     * Removes every room the signed-in user still belongs to before the account is deleted.
+     *
+     * A room where the user is the only member is deleted. A shared room keeps the partner's
+     * progress and only drops this user's membership, so the partner's tree is never erased.
+     */
+    suspend fun deleteAccountData(knownRoomCode: String? = null): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val rooms = try {
+                db.collection(ROOMS_COLLECTION)
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                    .documents
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Listing can be rejected by security rules; fall back to the room remembered on
+                // this device so account deletion still works in the common single-room case.
+                val fallback = knownRoomCode
+                    ?.trim()
+                    ?.uppercase()
+                    ?.takeIf { it.matches(ROOM_CODE_REGEX) }
+                    ?: return Result.failure(e)
+                listOf(db.collection(ROOMS_COLLECTION).document(fallback).get().await())
+                    .filter { it.exists() }
+            }
+            rooms.forEach { doc ->
+                val room = doc.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: return@forEach
+                if (uid !in room.memberUids) return@forEach
+                if (room.memberUids.size <= 1) {
+                    doc.reference.delete().await()
+                } else {
+                    val remainingUids = room.memberUids.filter { it != uid }
+                    doc.reference.update(
+                        mapOf(
+                            "memberUids" to remainingUids,
+                            "members.$uid" to FieldValue.delete(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, ROOMS_COLLECTION)
+            Result.failure(e)
+        }
+    }
+
     suspend fun verifyRoomPreservedAfterUpgrade(roomCode: String): Result<Room?> {
         val code = roomCode.trim().uppercase()
         if (!code.matches(ROOM_CODE_REGEX)) {
@@ -375,6 +429,7 @@ class RoomRepository(
     }
 
     companion object {
+        const val ROOMS_COLLECTION = "rooms"
         val ROOM_CODE_REGEX = Regex("^[A-HJ-NP-Z2-9]{6}$")
         const val MAX_JOURNAL_CHARS = 100
         const val MAX_JOURNAL_ENTRIES = 20

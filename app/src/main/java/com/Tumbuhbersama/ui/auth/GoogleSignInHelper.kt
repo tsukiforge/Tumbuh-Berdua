@@ -16,6 +16,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -240,6 +241,75 @@ fun signOut(
                 Firebase.auth.signOut()
                 onSignOutComplete()
             }
+        }
+    }
+}
+
+/**
+ * Deletes the signed-in account for good.
+ *
+ * The room data owned by the account is removed first (through [onBeforeDelete]) because
+ * Firestore writes need a valid session, then the Firebase account itself is deleted. Removing
+ * the account requires a recent sign-in, so Google accounts are reauthenticated first.
+ */
+fun deleteAccount(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    onBeforeDelete: suspend () -> Result<Unit>,
+    onDeleted: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    val activity = context as? Activity
+    if (activity == null) {
+        onError("Konteks aktivitas tidak ditemukan.")
+        return
+    }
+    val user = Firebase.auth.currentUser
+    if (user == null) {
+        onError("Sesi pengguna tidak ditemukan.")
+        return
+    }
+    scope.launch {
+        try {
+            if (!user.isAnonymous) {
+                val clientId = resolveWebClientId(context)
+                if (clientId.isNullOrBlank()) {
+                    onError("Konfigurasi Google Sign-In belum tersedia di google-services.json.")
+                    return@launch
+                }
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId = clientId).build())
+                    .build()
+                val result = credentialManager.getCredential(activity, request)
+                val cred = result.credential
+                if (cred !is CustomCredential || cred.type != TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    onError("Verifikasi akun gagal. Coba lagi.")
+                    return@launch
+                }
+                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+            }
+
+            val cleanup = onBeforeDelete()
+            cleanup.exceptionOrNull()?.let { error ->
+                Log.e(TAG, "Failed to purge data before account deletion", error)
+                onError(error.localizedMessage ?: "Gagal menghapus data ruangan. Akun belum dihapus.")
+                return@launch
+            }
+
+            user.delete().await()
+            runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+            onDeleted()
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Account deletion cancelled: ${e.message}")
+            onError("Penghapusan akun dibatalkan.")
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Log.w(TAG, "Account deletion needs a fresh sign-in", e)
+            onError("Sesi sudah terlalu lama. Keluar, masuk lagi, lalu ulangi hapus akun.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Delete account failed", e)
+            onError(e.localizedMessage ?: "Gagal menghapus akun.")
         }
     }
 }

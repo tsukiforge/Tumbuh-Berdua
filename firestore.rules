@@ -127,7 +127,9 @@ service cloud.firestore {
          newData.memberUids.size() == 1 &&
          !(uid in newData.memberUids) &&
          newData.memberUids[0] in oldData.memberUids &&
-         newData.members[newData.memberUids[0]] == oldData.members[oldData.memberUids[0]] &&
+         // The member who stays must keep their exact profile data, regardless of whether the
+         // leaver was the creator (index 0) or the partner (index 1).
+         newData.members[newData.memberUids[0]] == oldData.members[newData.memberUids[0]] &&
          newData.totalExp == oldData.totalExp &&
          newData.streak == oldData.streak &&
          newData.lastBothDate == oldData.lastBothDate &&

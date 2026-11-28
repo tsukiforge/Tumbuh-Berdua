@@ -63,7 +63,7 @@ class ReminderCheckWorker(
             return Result.success()
         }
 
-        val roomCode = prefs.getRoomCodeOnce()
+        val roomCode = prefs.getRoomCodeOnce(uid)
         val room = if (roomCode.isBlank()) {
             null
         } else {

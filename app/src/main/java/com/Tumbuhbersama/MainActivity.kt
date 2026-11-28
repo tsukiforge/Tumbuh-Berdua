@@ -15,6 +15,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -175,7 +176,14 @@ private fun AuthenticatedNavHost(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val app = remember(context) { context.applicationContext as TumbuhBerduaApp }
-    val savedRoomCode by app.container.preferencesRepository.roomCodeFlow
+
+    // Move a session saved by an older build onto this account exactly once, so a different
+    // account signing in later on the same device never inherits this room.
+    LaunchedEffect(currentUserId) {
+        app.container.preferencesRepository.adoptLegacySession(currentUserId)
+    }
+
+    val savedRoomCode by app.container.preferencesRepository.roomCodeFlow(currentUserId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     val initialRoomCode = savedRoomCode
@@ -205,6 +213,7 @@ private fun AuthenticatedNavHost(
                     initializer {
                         val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
                         HomeViewModel(
+                            currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
                             preferencesRepository = application.container.preferencesRepository,
                         )
@@ -260,6 +269,7 @@ private fun AuthenticatedNavHost(
                     initializer {
                         val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
                         SettingsViewModel(
+                            currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
                             preferencesRepository = application.container.preferencesRepository,
                             reminderScheduler = application.container.reminderScheduler,
@@ -288,6 +298,7 @@ private fun AuthenticatedNavHost(
                     initializer {
                         val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
                         ProfileViewModel(
+                            currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
                             preferencesRepository = application.container.preferencesRepository,
                         )

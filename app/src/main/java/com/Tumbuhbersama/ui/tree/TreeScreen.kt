@@ -200,6 +200,16 @@ fun TreeScreen(
                         }
                     }
 
+                    RoomUiState.NotMember -> {
+                        NotMemberRoomView(
+                            roomCode = roomCode,
+                            onBackHome = {
+                                viewModel.clearMissingRoom()
+                                onRoomUnavailable()
+                            },
+                        )
+                    }
+
                     RoomUiState.Missing -> {
                         MissingRoomView(
                             roomCode = roomCode,
@@ -711,6 +721,53 @@ private fun JournalEntryRow(entry: JournalEntry) {
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Normal),
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotMemberRoomView(
+    roomCode: String,
+    onBackHome: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Kamu bukan anggota ruangan $roomCode",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Ruangan ini milik akun lain di perangkat ini. Masuk dengan kode ruangan yang benar atau buat ruangan baru untuk akunmu.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Button(
+                    onClick = onBackHome,
+                    shape = RoundedCornerShape(28.dp),
+                    modifier = Modifier.testTag("not_member_room_back_button"),
+                ) {
+                    Text("Kembali ke Beranda")
+                }
             }
         }
     }
