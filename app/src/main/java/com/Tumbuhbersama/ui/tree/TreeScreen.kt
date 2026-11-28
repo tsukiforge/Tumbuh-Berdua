@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +72,11 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.Tumbuhbersama.audio.RoomAmbiencePlayer
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.data.RoomRepository
@@ -124,6 +129,41 @@ fun TreeScreen(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissBanner()
+        }
+    }
+
+    // Loop the bundled ambience track while the room is open and sound is enabled.
+    val ambiencePlayer = remember(context) { RoomAmbiencePlayer(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> ambiencePlayer.pause()
+                Lifecycle.Event.ON_START -> ambiencePlayer.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ambiencePlayer.release()
+        }
+    }
+
+    LaunchedEffect(
+        state.roomState,
+        state.ambientSoundEnabled,
+        state.ambientWeather,
+        state.currentTime.hour,
+    ) {
+        if (state.roomState is RoomUiState.Ready && state.ambientSoundEnabled) {
+            ambiencePlayer.play(
+                weather = state.ambientWeather,
+                isMorning = TreeConfig.isMorningAmbientTime(state.currentTime),
+            )
+        } else {
+            ambiencePlayer.stop()
         }
     }
 
