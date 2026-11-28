@@ -21,13 +21,8 @@ class AppContainer(application: Application) {
     val databaseId: String by lazy { resolveFirestoreDatabaseId(appContext) }
     val firestoreOrNull: FirebaseFirestore? by lazy {
         if (!isFirebaseConfigured) return@lazy null
-        val id = databaseId
         runCatching {
-            if (id.isNotBlank() && id != "(default)") {
-                FirebaseFirestore.getInstance(id)
-            } else {
-                FirebaseFirestore.getInstance()
-            }
+            createFirestore(appContext)
         }.recoverCatching {
             FirebaseFirestore.getInstance()
         }.getOrNull()
@@ -47,6 +42,15 @@ class AppContainer(application: Application) {
     }
     val ambientAudioEngine: MorningAmbientAudioEngine by lazy {
         MorningAmbientAudioEngine()
+    }
+}
+
+internal fun createFirestore(context: Context): FirebaseFirestore {
+    val id = resolveFirestoreDatabaseId(context)
+    return if (id.isBlank() || id == "(default)") {
+        FirebaseFirestore.getInstance()
+    } else {
+        FirebaseFirestore.getInstance(id)
     }
 }
 

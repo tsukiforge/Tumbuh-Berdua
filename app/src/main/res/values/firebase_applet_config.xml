@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-tumbuhbe-97b94e25-29ad-4845-9a54-41b5575a0ade</string>
+    <!-- Pakai database default project di google-services.json (server-ba906).
+         Nilai lama menunjuk database project AI Studio lain -> NOT_FOUND. -->
+    <string name="firestore_database_id" translatable="false">(default)</string>
 </resources>

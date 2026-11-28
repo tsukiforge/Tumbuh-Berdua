@@ -5,7 +5,7 @@ import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
-import com.Tumbuhbersama.resolveFirestoreDatabaseId
+import com.Tumbuhbersama.createFirestore
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -35,9 +35,7 @@ class RoomRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(resolveFirestoreDatabaseId(context))
-    )
+    constructor(context: Context) : this(createFirestore(context))
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
