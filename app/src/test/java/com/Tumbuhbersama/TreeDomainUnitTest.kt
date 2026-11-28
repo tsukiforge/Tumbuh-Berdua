@@ -9,6 +9,7 @@ import com.Tumbuhbersama.data.model.RoomMember
 import com.Tumbuhbersama.notifications.PARTNER_AWAKE_REMINDER_MESSAGE
 import com.Tumbuhbersama.notifications.ReminderSlot
 import com.Tumbuhbersama.notifications.resolveReminderMessage
+import com.Tumbuhbersama.ui.tree.evaluateStreakTransition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -83,10 +84,12 @@ class TreeDomainUnitTest {
         val sameDayRoom = Room(streak = 5L, lastBothDate = today.toString())
         val yesterdayRoom = Room(streak = 5L, lastBothDate = today.minusDays(1).toString())
         val staleRoom = Room(streak = 5L, lastBothDate = today.minusDays(2).toString())
+        val blankDateRoom = Room(streak = 5L, lastBothDate = "")
 
         assertEquals(5L, sameDayRoom.effectiveStreak(today))
         assertEquals(5L, yesterdayRoom.effectiveStreak(today))
-        assertEquals(0L, staleRoom.effectiveStreak(today))
+        assertEquals(5L, staleRoom.effectiveStreak(today))
+        assertEquals(5L, blankDateRoom.effectiveStreak(today))
     }
 
     @Test
@@ -190,5 +193,28 @@ class TreeDomainUnitTest {
         assertEquals(AmbientWeather.NIGHT, AmbientWeather.fromId("night"))
         assertEquals(AmbientWeather.AUTO, AmbientWeather.fromId("stormy"))
         assertEquals(AmbientWeather.AUTO, AmbientWeather.fromId(null))
+    }
+
+    @Test
+    fun evaluateStreakTransition_handlesInitialBaselineIncrementAndReset() {
+        val initial = evaluateStreakTransition(previousKnownStreak = -1L, currentStreak = 4L)
+        assertFalse(initial.shouldCelebrate)
+        assertEquals(4L, initial.nextKnownStreak)
+
+        val unchanged = evaluateStreakTransition(previousKnownStreak = 4L, currentStreak = 4L)
+        assertFalse(unchanged.shouldCelebrate)
+        assertEquals(4L, unchanged.nextKnownStreak)
+
+        val incremented = evaluateStreakTransition(previousKnownStreak = 4L, currentStreak = 5L)
+        assertTrue(incremented.shouldCelebrate)
+        assertEquals(5L, incremented.nextKnownStreak)
+
+        val reset = evaluateStreakTransition(previousKnownStreak = 5L, currentStreak = 0L)
+        assertFalse(reset.shouldCelebrate)
+        assertEquals(0L, reset.nextKnownStreak)
+
+        val firstDayAfterReset = evaluateStreakTransition(previousKnownStreak = 0L, currentStreak = 1L)
+        assertTrue(firstDayAfterReset.shouldCelebrate)
+        assertEquals(1L, firstDayAfterReset.nextKnownStreak)
     }
 }

@@ -37,6 +37,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.Tumbuhbersama.ui.auth.AuthScreen
+import com.Tumbuhbersama.ui.chat.ChatScreen
+import com.Tumbuhbersama.ui.chat.ChatViewModel
 import com.Tumbuhbersama.ui.home.HomeScreen
 import com.Tumbuhbersama.ui.home.HomeViewModel
 import com.Tumbuhbersama.ui.preview.GuestPreviewScreen
@@ -58,6 +60,9 @@ object HomeRoute
 
 @Serializable
 data class TreeRoute(val roomCode: String)
+
+@Serializable
+data class ChatRoute(val roomCode: String)
 
 @Serializable
 object SettingsRoute
@@ -243,6 +248,7 @@ private fun AuthenticatedNavHost(
                             roomCode = route.roomCode,
                             currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
+                            chatRepository = application.container.chatRepository,
                             preferencesRepository = application.container.preferencesRepository,
                             ambientAudioEngine = application.container.ambientAudioEngine,
                         )
@@ -252,8 +258,37 @@ private fun AuthenticatedNavHost(
             TreeScreen(
                 roomCode = route.roomCode,
                 viewModel = treeViewModel,
+                onOpenChat = { navController.navigate(ChatRoute(route.roomCode)) },
                 onOpenProfile = { navController.navigate(ProfileRoute) },
                 onOpenSettings = { navController.navigate(SettingsRoute) },
+                onRoomUnavailable = {
+                    navController.navigate(HomeRoute) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                },
+            )
+        }
+
+        composable<ChatRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<ChatRoute>()
+            val chatViewModel: ChatViewModel = viewModel(
+                key = "chat_${currentUserId}_${route.roomCode}",
+                factory = viewModelFactory {
+                    initializer {
+                        val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
+                        ChatViewModel(
+                            roomCode = route.roomCode,
+                            currentUserId = currentUserId,
+                            roomRepository = application.container.roomRepository,
+                            chatRepository = application.container.chatRepository,
+                        )
+                    }
+                },
+            )
+            ChatScreen(
+                roomCode = route.roomCode,
+                viewModel = chatViewModel,
+                onNavigateBack = { navController.popBackStack() },
                 onRoomUnavailable = {
                     navController.navigate(HomeRoute) {
                         popUpTo(0) { inclusive = true }

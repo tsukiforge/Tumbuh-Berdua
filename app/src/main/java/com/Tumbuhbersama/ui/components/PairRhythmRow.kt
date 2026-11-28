@@ -1,8 +1,20 @@
 package com.Tumbuhbersama.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -26,21 +39,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.Tumbuhbersama.data.model.RoomMember
 import com.Tumbuhbersama.ui.theme.AvatarPastels
+import com.Tumbuhbersama.ui.theme.BlushRose
 import com.Tumbuhbersama.ui.theme.BotanicalSerifFamily
 import com.Tumbuhbersama.ui.theme.CreamElevated
 import com.Tumbuhbersama.ui.theme.SageDeep
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun PairRhythmRow(
@@ -48,6 +74,7 @@ fun PairRhythmRow(
     partner: RoomMember?,
     todayDate: String,
     streak: Long,
+    streakPulseKey: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -55,7 +82,7 @@ fun PairRhythmRow(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
         tonalElevation = 1.dp,
-        border = androidx.compose.foundation.BorderStroke(
+        border = BorderStroke(
             width = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant,
         ),
@@ -81,17 +108,10 @@ fun PairRhythmRow(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                ) {
-                    Text(
-                        text = "STREAK ${streak.toString().padStart(2, '0')} HARI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
+                AnimatedStreakBadge(
+                    streak = streak,
+                    streakPulseKey = streakPulseKey,
+                )
             }
 
             Row(
@@ -276,3 +296,143 @@ private fun WaitingPartnerChip(modifier: Modifier = Modifier) {
         }
     }
 }
+
+@Composable
+private fun AnimatedStreakBadge(
+    streak: Long,
+    streakPulseKey: Int,
+    modifier: Modifier = Modifier,
+) {
+    var previousStreak by remember { mutableLongStateOf(streak) }
+    val scale = remember { Animatable(1f) }
+    val sparkleProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(streak, streakPulseKey) {
+        val incremented = streak > previousStreak
+        previousStreak = streak
+        if (incremented || streakPulseKey > 0) {
+            launch {
+                scale.snapTo(1f)
+                scale.animateTo(
+                    targetValue = 1.18f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                )
+                scale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioLowBouncy,
+                        stiffness = Spring.StiffnessLow,
+                    ),
+                )
+            }
+            launch {
+                sparkleProgress.snapTo(0f)
+                sparkleProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
+                )
+                sparkleProgress.snapTo(0f)
+            }
+        }
+    }
+
+    val burstAlpha = if (sparkleProgress.value > 0f && sparkleProgress.value < 1f) {
+        (1f - sparkleProgress.value).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        if (burstAlpha > 0f) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val p = sparkleProgress.value
+                val baseRx = size.width * 0.52f + p * 18.dp.toPx()
+                val baseRy = size.height * 0.56f + p * 14.dp.toPx()
+
+                for (i in 0 until 8) {
+                    val angle = (i * 45.0) * (PI / 180.0)
+                    val sx = cx + (cos(angle) * baseRx).toFloat()
+                    val sy = cy + (sin(angle) * baseRy).toFloat()
+                    drawCircle(
+                        color = (if (i % 2 == 0) BlushRose else Color(0xFFF4C87A))
+                            .copy(alpha = 0.85f * burstAlpha),
+                        radius = (3.4f - p * 1.4f).dp.toPx(),
+                        center = Offset(sx, sy),
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = if (burstAlpha > 0f) {
+                BlushRose.copy(alpha = 0.28f + 0.25f * burstAlpha)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+            },
+            border = if (burstAlpha > 0f) {
+                BorderStroke(1.dp, BlushRose.copy(alpha = 0.75f * burstAlpha))
+            } else {
+                null
+            },
+            modifier = Modifier
+                .scale(scale.value)
+                .testTag("shared_streak_badge"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (streak > 0L) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (burstAlpha > 0f) BlushRose else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+                Text(
+                    text = "STREAK",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                AnimatedContent(
+                    targetState = streak,
+                    transitionSpec = {
+                        val goingUp = targetState >= initialState
+                        (slideInVertically(tween(320)) { if (goingUp) -it else it } +
+                            fadeIn(tween(240)) +
+                            scaleIn(initialScale = 0.75f))
+                            .togetherWith(
+                                slideOutVertically(tween(240)) { if (goingUp) it else -it } +
+                                    fadeOut(tween(180)),
+                            )
+                    },
+                    label = "shared_streak_number",
+                ) { value ->
+                    Text(
+                        text = value.toString().padStart(2, '0'),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (burstAlpha > 0f) BlushRose else MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.testTag("shared_streak_count"),
+                    )
+                }
+                Text(
+                    text = "HARI",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+        }
+    }
+}
+

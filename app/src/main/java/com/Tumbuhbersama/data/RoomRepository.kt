@@ -3,6 +3,7 @@ package com.Tumbuhbersama.data
 import android.content.Context
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
+import com.Tumbuhbersama.data.model.ChatConstants
 import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.createFirestore
@@ -154,15 +155,19 @@ class RoomRepository(
             db.runTransaction { tx ->
                 val snap = tx.get(docRef)
                 if (!snap.exists()) {
-                    throw IllegalStateException("Ruangan $code tidak ditemukan.")
+                    val projectId = runCatching { db.app.options.projectId }.getOrNull()
+                    val serverLabel = if (!projectId.isNullOrBlank()) "project $projectId" else "server ini"
+                    throw RoomJoinValidationException(
+                        "Ruangan $code tidak ditemukan di $serverLabel. Pastikan HP/pembuat ruangan memakai project Firebase yang sama dan belum keluar dari ruangan."
+                    )
                 }
                 val room = snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?: throw IllegalStateException("Data ruangan tidak dapat dibaca.")
+                    ?: throw RoomJoinValidationException("Data ruangan tidak dapat dibaca.")
                 if (uid in room.memberUids) {
                     return@runTransaction
                 }
                 if (room.memberUids.size >= 2) {
-                    throw IllegalStateException("Ruangan $code sudah penuh (maksimal 2 orang).")
+                    throw RoomJoinValidationException("Ruangan $code sudah penuh (maksimal 2 orang).")
                 }
                 val existingFirstColor = room.members[room.memberUids.firstOrNull()]?.avatarColorIndex ?: 0L
                 val partnerColor = if (existingFirstColor == 0L) 1L else 0L
@@ -184,6 +189,18 @@ class RoomRepository(
             Result.success(code)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: RoomJoinValidationException) {
+            Result.failure(e)
+        } catch (e: FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+            val mapped = when (e.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    IllegalStateException("Ruangan $code sudah penuh (2/2 anggota) atau tidak dapat diakses.", e)
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    IllegalStateException("Tidak dapat terhubung ke server. Periksa koneksi internet lalu coba lagi.", e)
+                else -> e
+            }
+            Result.failure(mapped)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docRef.path)
             Result.failure(e)
@@ -318,6 +335,11 @@ class RoomRepository(
         val docRef = db.collection("rooms").document(code)
         return try {
             val uid = requireUserId()
+            val preSnap = docRef.get().await()
+            val preRoom = preSnap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            if (preSnap.exists() && preRoom != null && uid in preRoom.memberUids && preRoom.memberUids.size <= 1) {
+                deleteRoomMessagesIfPresent(code)
+            }
             db.runTransaction { tx ->
                 val snap = tx.get(docRef)
                 if (!snap.exists()) return@runTransaction
@@ -381,6 +403,7 @@ class RoomRepository(
                     ?: return@forEach
                 if (uid !in room.memberUids) return@forEach
                 if (room.memberUids.size <= 1) {
+                    deleteRoomMessagesIfPresent(doc.id)
                     doc.reference.delete().await()
                 } else {
                     val remainingUids = room.memberUids.filter { it != uid }
@@ -399,6 +422,19 @@ class RoomRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, ROOMS_COLLECTION)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun deleteRoomMessagesIfPresent(roomCode: String) {
+        val messagesRef = db.collection(ROOMS_COLLECTION)
+            .document(roomCode)
+            .collection(ChatConstants.MESSAGES_SUBCOLLECTION)
+        while (true) {
+            val snap = messagesRef.limit(400L).get().await()
+            if (snap.isEmpty) break
+            val batch = db.batch()
+            snap.documents.forEach { messageDoc -> batch.delete(messageDoc.reference) }
+            batch.commit().await()
         }
     }
 
@@ -427,6 +463,8 @@ class RoomRepository(
             Result.failure(e)
         }
     }
+
+    private class RoomJoinValidationException(message: String) : IllegalStateException(message)
 
     companion object {
         const val ROOMS_COLLECTION = "rooms"

@@ -36,6 +36,8 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Settings
@@ -80,6 +82,7 @@ import com.Tumbuhbersama.audio.RoomAmbiencePlayer
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.data.RoomRepository
+import com.Tumbuhbersama.data.model.ChatSummarySnapshot
 import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.notifications.NotificationDispatcher
@@ -89,6 +92,7 @@ import com.Tumbuhbersama.ui.components.FallingPetalsOverlay
 import com.Tumbuhbersama.ui.components.MilestoneBadgeCard
 import com.Tumbuhbersama.ui.components.MilestoneCelebrationOverlay
 import com.Tumbuhbersama.ui.components.PairRhythmRow
+import com.Tumbuhbersama.ui.components.StreakCelebrationOverlay
 import com.Tumbuhbersama.ui.components.WakeTimelineBar
 import com.Tumbuhbersama.ui.theme.AvatarPastels
 import com.Tumbuhbersama.ui.theme.BotanicalSerifFamily
@@ -100,6 +104,7 @@ import java.time.LocalTime
 fun TreeScreen(
     roomCode: String,
     viewModel: TreeViewModel,
+    onOpenChat: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onRoomUnavailable: () -> Unit,
@@ -237,9 +242,11 @@ fun TreeScreen(
                             currentTime = state.currentTime,
                             todayDate = state.todayDate,
                             daysTogether = state.daysTogether,
+                            streakPulseKey = state.streakPulseKey,
                             isPressing = state.isPressing,
                             ambientSoundEnabled = state.ambientSoundEnabled,
                             ambientWeather = state.ambientWeather,
+                            chatSummary = state.chatSummary,
                             journalDraft = journalDraft,
                             onJournalDraftChange = { input ->
                                 journalDraft = input.take(RoomRepository.MAX_JOURNAL_CHARS)
@@ -262,6 +269,7 @@ fun TreeScreen(
                             onUpgradeMessage = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
+                            onOpenChat = onOpenChat,
                             onOpenProfile = onOpenProfile,
                             onOpenSettings = onOpenSettings,
                         )
@@ -271,6 +279,12 @@ fun TreeScreen(
         }
 
         FallingPetalsOverlay(triggerKey = state.petalCelebrationKey)
+
+        StreakCelebrationOverlay(
+            event = state.streakCelebration,
+            visible = state.showStreakCelebration,
+            onDismiss = viewModel::dismissStreakCelebration,
+        )
 
         MilestoneCelebrationOverlay(
             milestone = state.milestoneCelebration,
@@ -287,9 +301,11 @@ private fun TreeMainContent(
     currentTime: LocalTime,
     todayDate: LocalDate,
     daysTogether: Long,
+    streakPulseKey: Int,
     isPressing: Boolean,
     ambientSoundEnabled: Boolean,
     ambientWeather: AmbientWeather,
+    chatSummary: ChatSummarySnapshot,
     journalDraft: String,
     onJournalDraftChange: (String) -> Unit,
     onCopyCode: (String) -> Unit,
@@ -297,6 +313,7 @@ private fun TreeMainContent(
     onToggleAmbientSound: () -> Unit,
     onPressWakeUp: () -> Unit,
     onUpgradeMessage: (String) -> Unit,
+    onOpenChat: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -504,6 +521,15 @@ private fun TreeMainContent(
             partner = partner,
             todayDate = todayStr,
             streak = effectiveStreak,
+            streakPulseKey = streakPulseKey,
+        )
+
+        // Private Couple Chat Entry Card
+        CoupleChatEntryCard(
+            partnerNickname = partner?.nickname,
+            currentUserId = currentUserId,
+            chatSummary = chatSummary,
+            onOpenChat = onOpenChat,
         )
 
         // Milestones visual badge
@@ -622,6 +648,106 @@ private fun TreeMainContent(
         )
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun CoupleChatEntryCard(
+    partnerNickname: String?,
+    currentUserId: String,
+    chatSummary: ChatSummarySnapshot,
+    onOpenChat: () -> Unit,
+) {
+    val partnerLabel = partnerNickname?.ifBlank { null } ?: "Pasangan"
+    val latest = chatSummary.latestMessage
+    val previewText = when {
+        latest == null -> "Sapa $partnerLabel lewat obrolan pribadi berdua"
+        latest.isFrom(currentUserId) -> "Kamu: ${latest.text}"
+        else -> "${latest.senderNickname.ifBlank { partnerLabel }}: ${latest.text}"
+    }
+
+    Surface(
+        onClick = onOpenChat,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (chatSummary.unreadCount > 0) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+        ),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("couple_chat_entry_card"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = "Obrolan berdua",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Obrolan Berdua",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (chatSummary.unreadCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.testTag("couple_chat_unread_badge"),
+                        ) {
+                            Text(
+                                text = if (chatSummary.unreadCount > 99) "99+" else "${chatSummary.unreadCount} baru",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Buka obrolan",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

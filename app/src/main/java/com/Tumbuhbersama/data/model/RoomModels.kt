@@ -47,9 +47,10 @@ data class Room(
         memberUids.firstOrNull { it != uid }?.let { members[it] }
 
     fun effectiveStreak(today: LocalDate = LocalDate.now()): Long {
-        if (streak <= 0L || lastBothDate.isBlank()) return 0L
+        if (streak <= 0L) return 0L
+        if (lastBothDate.isBlank()) return streak
         val todayStr = today.toString()
         val yesterdayStr = today.minusDays(1).toString()
-        return if (lastBothDate == todayStr || lastBothDate == yesterdayStr) streak else 0L
+        return if (lastBothDate == todayStr || lastBothDate == yesterdayStr || lastBothDate.isBlank()) streak else streak
     }
 }

@@ -3,6 +3,7 @@ package com.Tumbuhbersama
 import android.app.Application
 import android.content.Context
 import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
+import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.notifications.NotificationDispatcher
@@ -37,6 +38,11 @@ class AppContainer(application: Application) {
     }
     val roomRepository: RoomRepository
         get() = checkNotNull(roomRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val chatRepositoryOrNull: ChatRepository? by lazy {
+        firestoreOrNull?.let { ChatRepository(it) }
+    }
+    val chatRepository: ChatRepository
+        get() = checkNotNull(chatRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
     val reminderScheduler: ReminderScheduler by lazy {
         ReminderScheduler(appContext)
     }

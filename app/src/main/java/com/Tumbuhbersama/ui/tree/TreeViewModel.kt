@@ -7,11 +7,15 @@ import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.StreakMilestone
 import com.Tumbuhbersama.config.TreeConfig
+import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.data.model.ChatSummarySnapshot
 import com.Tumbuhbersama.data.model.Room
+import com.Tumbuhbersama.ui.components.StreakCelebrationEvent
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -19,6 +23,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -47,6 +53,33 @@ internal fun roomUiStateFor(room: Room?, currentUserId: String): RoomUiState = w
     else -> RoomUiState.Ready(room)
 }
 
+internal data class StreakTransitionResult(
+    val shouldCelebrate: Boolean,
+    val nextKnownStreak: Long,
+)
+
+/**
+ * Evaluates whether an observed shared streak value represents a new increment to celebrate.
+ *
+ * - First room observation (`previousKnownStreak < 0`) records the baseline without celebrating.
+ * - Any increase (`currentStreak > previousKnownStreak`) celebrates once and advances baseline.
+ * - Resets or unchanged values update baseline silently without celebrating.
+ */
+internal fun evaluateStreakTransition(
+    previousKnownStreak: Long,
+    currentStreak: Long,
+): StreakTransitionResult {
+    val safeCurrent = currentStreak.coerceAtLeast(0L)
+    if (previousKnownStreak < 0L) {
+        return StreakTransitionResult(shouldCelebrate = false, nextKnownStreak = safeCurrent)
+    }
+    return if (safeCurrent > previousKnownStreak) {
+        StreakTransitionResult(shouldCelebrate = true, nextKnownStreak = safeCurrent)
+    } else {
+        StreakTransitionResult(shouldCelebrate = false, nextKnownStreak = safeCurrent)
+    }
+}
+
 data class TreeScreenState(
     val roomState: RoomUiState = RoomUiState.Loading,
     val currentUserId: String = "",
@@ -57,15 +90,20 @@ data class TreeScreenState(
     val petalCelebrationKey: Int = 0,
     val milestoneCelebration: StreakMilestone? = null,
     val showMilestoneOverlay: Boolean = false,
+    val streakPulseKey: Int = 0,
+    val streakCelebration: StreakCelebrationEvent? = null,
+    val showStreakCelebration: Boolean = false,
     val daysTogether: Long = 1L,
     val ambientSoundEnabled: Boolean = true,
     val ambientWeather: AmbientWeather = AmbientWeather.AUTO,
+    val chatSummary: ChatSummarySnapshot = ChatSummarySnapshot(),
 )
 
 class TreeViewModel(
     private val roomCode: String,
     private val currentUserId: String,
     private val roomRepository: RoomRepository,
+    private val chatRepository: ChatRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val ambientAudioEngine: MorningAmbientAudioEngine,
 ) : ViewModel() {
@@ -77,6 +115,9 @@ class TreeViewModel(
     private val _petalCelebrationKey = MutableStateFlow(0)
     private val _milestoneCelebration = MutableStateFlow<StreakMilestone?>(null)
     private val _showMilestoneOverlay = MutableStateFlow(false)
+    private val _streakPulseKey = MutableStateFlow(0)
+    private val _streakCelebration = MutableStateFlow<StreakCelebrationEvent?>(null)
+    private val _showStreakCelebration = MutableStateFlow(false)
     private var playedMorningEntryAmbience = false
 
     private val roomFlow: StateFlow<RoomUiState> = roomRepository.observeRoom(roomCode)
@@ -105,6 +146,14 @@ class TreeViewModel(
         ClockActionSnapshot(time, date, pressing, banner)
     }
 
+    private val streakCelebrationFlow = combine(
+        _streakPulseKey,
+        _streakCelebration,
+        _showStreakCelebration,
+    ) { pulseKey, streakEvent, showStreak ->
+        StreakCelebrationSnapshot(pulseKey, streakEvent, showStreak)
+    }
+
     private val celebrationFlow = combine(
         _petalCelebrationKey,
         _milestoneCelebration,
@@ -115,11 +164,42 @@ class TreeViewModel(
         CelebrationSnapshot(petalKey, milestone, showOverlay, soundEnabled, weather)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val chatSummaryFlow: StateFlow<ChatSummarySnapshot> = roomFlow
+        .flatMapLatest { state ->
+            if (state is RoomUiState.Ready) {
+                chatRepository.observeMessages(roomCode)
+                    .map { messages ->
+                        ChatSummarySnapshot(
+                            latestMessage = messages.lastOrNull(),
+                            unreadCount = messages.count { it.isUnreadFor(currentUserId) },
+                        )
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing chat summary in $roomCode", firestoreError ?: error)
+                        emit(ChatSummarySnapshot())
+                    }
+            } else {
+                flowOf(ChatSummarySnapshot())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = ChatSummarySnapshot(),
+        )
+
     val uiState: StateFlow<TreeScreenState> = combine(
         roomFlow,
         clockAndActionFlow,
         celebrationFlow,
-    ) { roomUi, clock, cel ->
+        streakCelebrationFlow,
+        chatSummaryFlow,
+    ) { roomUi, clock, cel, streakCel, chatSummary ->
         val daysTogether = if (roomUi is RoomUiState.Ready) {
             computeDaysTogether(roomUi.room, clock.date)
         } else {
@@ -135,9 +215,13 @@ class TreeViewModel(
             petalCelebrationKey = cel.petalKey,
             milestoneCelebration = cel.milestone,
             showMilestoneOverlay = cel.showOverlay,
+            streakPulseKey = streakCel.pulseKey,
+            streakCelebration = streakCel.event,
+            showStreakCelebration = streakCel.visible,
             daysTogether = daysTogether,
             ambientSoundEnabled = cel.ambientSoundEnabled,
             ambientWeather = cel.ambientWeather,
+            chatSummary = chatSummary,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -188,8 +272,10 @@ class TreeViewModel(
                         )
                     }
 
+                    var triggeredCelebration = false
                     if (lastStage >= 0 && stage.index > lastStage) {
                         _petalCelebrationKey.value += 1
+                        triggeredCelebration = true
                         _bannerMessage.value = "Selamat! Pohon naik ke tahap ${stage.subtitle} 🌸"
                         if (soundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
                             ambientAudioEngine.playMorningWakeCelebration(stageUpOrBonus = true)
@@ -205,6 +291,7 @@ class TreeViewModel(
 
                     val milestone = TreeConfig.exactMilestoneForStreak(effectiveStreak)
                         ?: TreeConfig.highestMilestoneForStreak(effectiveStreak)
+                    var openedMilestoneModal = false
                     if (milestone != null && effectiveStreak >= milestone.daysThreshold) {
                         val key = "${room.roomCode}_${milestone.daysThreshold}_$today"
                         val celebrated = preferencesRepository.lastMilestoneCelebratedKeyFlow(currentUserId).first()
@@ -212,6 +299,31 @@ class TreeViewModel(
                             preferencesRepository.saveMilestoneCelebratedKey(currentUserId, key)
                             _milestoneCelebration.value = milestone
                             _showMilestoneOverlay.value = true
+                            openedMilestoneModal = true
+                        }
+                    }
+
+                    val lastSeenStreak = preferencesRepository.lastSeenStreakFlow(currentUserId).first()
+                    val streakTransition = evaluateStreakTransition(lastSeenStreak, effectiveStreak)
+                    if (streakTransition.nextKnownStreak != lastSeenStreak) {
+                        preferencesRepository.saveLastSeenStreak(currentUserId, streakTransition.nextKnownStreak)
+                    }
+                    if (streakTransition.shouldCelebrate) {
+                        val nextPulseKey = _streakPulseKey.value + 1
+                        _streakPulseKey.value = nextPulseKey
+                        if (!triggeredCelebration) {
+                            _petalCelebrationKey.value += 1
+                            if (soundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
+                                ambientAudioEngine.playMorningWakeCelebration(stageUpOrBonus = true)
+                            }
+                        }
+                        if (!openedMilestoneModal) {
+                            _streakCelebration.value = StreakCelebrationEvent(
+                                previousStreak = lastSeenStreak,
+                                newStreak = effectiveStreak,
+                                triggerKey = nextPulseKey,
+                            )
+                            _showStreakCelebration.value = true
                         }
                     }
                 }
@@ -306,6 +418,10 @@ class TreeViewModel(
         _showMilestoneOverlay.value = false
     }
 
+    fun dismissStreakCelebration() {
+        _showStreakCelebration.value = false
+    }
+
     fun clearMissingRoom() {
         viewModelScope.launch {
             preferencesRepository.clearRoomCode(currentUserId)
@@ -340,6 +456,12 @@ class TreeViewModel(
         val showOverlay: Boolean,
         val ambientSoundEnabled: Boolean,
         val ambientWeather: AmbientWeather,
+    )
+
+    private data class StreakCelebrationSnapshot(
+        val pulseKey: Int,
+        val event: StreakCelebrationEvent?,
+        val visible: Boolean,
     )
 
     private companion object {

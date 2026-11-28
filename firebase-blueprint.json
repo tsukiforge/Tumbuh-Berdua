@@ -112,6 +112,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CoupleMessage": {
+      "title": "CoupleMessage",
+      "description": "Private chat message between the two members of a couple room",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "6-character parent room code"
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the message sender"
+        },
+        "senderNickname": {
+          "type": "string",
+          "description": "Sender nickname (1-24 characters)"
+        },
+        "senderAvatarColorIndex": {
+          "type": "integer",
+          "description": "Sender pastel avatar index (0-5)"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text body (1-500 characters)"
+        },
+        "reactions": {
+          "type": "object",
+          "description": "Map of member uid -> selected reaction emoji"
+        },
+        "readBy": {
+          "type": "array",
+          "description": "List of member UIDs who have read the message"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was sent"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest read receipt or reaction update"
+        }
+      },
+      "required": [
+        "roomCode",
+        "senderUid",
+        "senderNickname",
+        "senderAvatarColorIndex",
+        "text",
+        "reactions",
+        "readBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -120,6 +176,12 @@
         "$ref": "#/entities/Room"
       },
       "description": "Shared tree state document keyed by 6-character room code, accessible only by its 2 members (or joinable when member count < 2)."
+    },
+    "/rooms/{roomCode}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/CoupleMessage"
+      },
+      "description": "Private couple chat messages strictly isolated to the current members of /rooms/{roomCode}."
     }
   }
 }

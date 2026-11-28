@@ -176,3 +176,189 @@ test("Room lifecycle with shared journal entries and 2-member isolation", async 
     })
   );
 });
+
+function createMessagePayload(uid, nickname, avatarColorIndex, text, ts) {
+  return {
+    roomCode: ROOM_CODE,
+    senderUid: uid,
+    senderNickname: nickname,
+    senderAvatarColorIndex: avatarColorIndex,
+    text,
+    reactions: {},
+    readBy: [uid],
+    createdAt: ts,
+    updatedAt: ts,
+  };
+}
+
+test("Couple chat messages: strict room-member isolation, validation, read receipts, and reactions", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  const created = new Date(Date.now() - 10000);
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_CODE).set(createRoomPayload(ALICE_UID, "Rani", created))
+  );
+
+  // Non-member Charlie cannot read or write messages even while room has 1 member
+  await assertFails(charlieDb.collection("rooms").doc(ROOM_CODE).collection("messages").get());
+  await assertFails(
+    charlieDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .doc("msg_charlie")
+      .set(createMessagePayload(CHARLIE_UID, "Charlie", 2, "Halo?", created))
+  );
+
+  // Unauthenticated access is blocked
+  await assertFails(unauthDb.collection("rooms").doc(ROOM_CODE).collection("messages").get());
+
+  // Bob joins room
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_CODE).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      [`members.${BOB_UID}`]: {
+        uid: BOB_UID,
+        nickname: "Bima",
+        avatarColorIndex: 1,
+        lastWakeDate: "",
+      },
+      updatedAt: new Date(Date.now() - 8000),
+    })
+  );
+
+  const msgRefAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("messages").doc("msg_1");
+  const msgRefBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("messages").doc("msg_1");
+  const msgTime = new Date(Date.now() - 5000);
+
+  // Invalid message creations fail (empty text, >500 chars, spoofed sender, future timestamp)
+  await assertFails(
+    aliceDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .doc("bad_empty")
+      .set(createMessagePayload(ALICE_UID, "Rani", 0, "", msgTime))
+  );
+  await assertFails(
+    aliceDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .doc("bad_long")
+      .set(createMessagePayload(ALICE_UID, "Rani", 0, "a".repeat(501), msgTime))
+  );
+  await assertFails(
+    aliceDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .doc("bad_spoof")
+      .set(createMessagePayload(BOB_UID, "Bima", 1, "Spoof!", msgTime))
+  );
+  await assertFails(
+    aliceDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .doc("bad_future")
+      .set(createMessagePayload(ALICE_UID, "Rani", 0, "Masa depan", new Date(Date.now() + 60000)))
+  );
+
+  // Alice sends valid message
+  await assertSucceeds(
+    msgRefAlice.set(createMessagePayload(ALICE_UID, "Rani", 0, "Selamat pagi sayang 🌱", msgTime))
+  );
+
+  // Bob lists chat history ordered by createdAt desc
+  await assertSucceeds(
+    bobDb
+      .collection("rooms")
+      .doc(ROOM_CODE)
+      .collection("messages")
+      .orderBy("createdAt", "desc")
+      .limit(100)
+      .get()
+  );
+
+  // Bob marks Alice's message as read
+  await assertSucceeds(
+    msgRefBob.update({
+      readBy: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Bob cannot drop Alice from readBy or edit message text
+  await assertFails(
+    msgRefBob.update({
+      readBy: [BOB_UID],
+      updatedAt: new Date(Date.now() - 3500),
+    })
+  );
+  await assertFails(
+    msgRefBob.update({
+      text: "Diubah diam-diam",
+      updatedAt: new Date(Date.now() - 3500),
+    })
+  );
+
+  // Bob reacts with allowed emoji; invalid emoji fails
+  await assertSucceeds(
+    msgRefBob.update({
+      [`reactions.${BOB_UID}`]: "❤️",
+      updatedAt: new Date(Date.now() - 3000),
+    })
+  );
+  await assertFails(
+    msgRefBob.update({
+      [`reactions.${BOB_UID}`]: "💀",
+      updatedAt: new Date(Date.now() - 2500),
+    })
+  );
+
+  // Alice adds her reaction without disturbing Bob's reaction
+  await assertSucceeds(
+    msgRefAlice.update({
+      [`reactions.${ALICE_UID}`]: "🌸",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Alice cannot overwrite Bob's reaction
+  await assertFails(
+    msgRefAlice.update({
+      [`reactions.${BOB_UID}`]: "☀️",
+      updatedAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Alice removes her own reaction
+  await assertSucceeds(
+    msgRefAlice.update({
+      reactions: { [BOB_UID]: "❤️" },
+      updatedAt: new Date(Date.now() - 1200),
+    })
+  );
+
+  // When Alice leaves the 2-member room, she immediately loses message access
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_CODE).update({
+      memberUids: [BOB_UID],
+      members: {
+        [BOB_UID]: {
+          uid: BOB_UID,
+          nickname: "Bima",
+          avatarColorIndex: 1,
+          lastWakeDate: "",
+        },
+      },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(aliceDb.collection("rooms").doc(ROOM_CODE).collection("messages").get());
+});
+

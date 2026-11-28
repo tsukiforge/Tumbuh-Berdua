@@ -54,12 +54,15 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.Tumbuhbersama.BuildConfig
+import com.Tumbuhbersama.TumbuhBerduaApp
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.ui.components.AnonymousUpgradeBanner
 import com.Tumbuhbersama.ui.components.BotanicalTreeWindow
 import com.Tumbuhbersama.ui.components.MilestoneBadgeCard
 import com.Tumbuhbersama.ui.theme.BotanicalSerifFamily
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 
@@ -349,6 +352,21 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+
+                if (BuildConfig.DEBUG) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    val app = remember(context) { context.applicationContext as TumbuhBerduaApp }
+                    val projectId = remember(context) {
+                        runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull() ?: "-"
+                    }
+                    Text(
+                        text = "Debug · $projectId · ${app.container.databaseId}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
             }
         }

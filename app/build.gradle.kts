@@ -21,11 +21,6 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-    val configuredWebClientId =
-      System.getenv("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
-        ?: "881410606838-tfg2i4vkvkevhot116obprdefv8uhghr.apps.googleusercontent.com"
-    resValue("string", "web_client_id", configuredWebClientId)
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -48,6 +43,10 @@ android {
 
   buildTypes {
     release {
+      val releaseWebClientId =
+        System.getenv("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+          ?: "881410606838-tfg2i4vkvkevhot116obprdefv8uhghr.apps.googleusercontent.com"
+      resValue("string", "web_client_id", releaseWebClientId)
       isCrunchPngs = false
       isMinifyEnabled = true
       isShrinkResources = false
@@ -57,6 +56,11 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      applicationIdSuffix = ".debug"
+      val debugWebClientId =
+        System.getenv("GOOGLE_WEB_CLIENT_ID")?.takeIf { it.isNotBlank() }
+          ?: "881410606838-tfg2i4vkvkevhot116obprdefv8uhghr.apps.googleusercontent.com"
+      resValue("string", "web_client_id", debugWebClientId)
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -128,6 +132,8 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.androidx.glance.appwidget)
+  implementation(libs.androidx.glance.material3)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

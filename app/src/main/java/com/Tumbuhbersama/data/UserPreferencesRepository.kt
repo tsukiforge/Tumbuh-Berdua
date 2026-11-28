@@ -47,6 +47,7 @@ class UserPreferencesRepository(private val context: Context) {
         fun lastMilestone(uid: String) = stringPreferencesKey("last_milestone_celebrated_key_$uid")
         fun bestStreak(uid: String) = longPreferencesKey("cached_best_streak_$uid")
         fun daysTogether(uid: String) = longPreferencesKey("cached_days_together_$uid")
+        fun lastSeenStreak(uid: String) = longPreferencesKey("last_seen_streak_$uid")
     }
 
     fun roomCodeFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
@@ -71,6 +72,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     fun cachedDaysTogetherFlow(uid: String): Flow<Long> = context.dataStore.data.map { prefs ->
         prefs[Keys.daysTogether(uid)] ?: prefs[Keys.LEGACY_DAYS_TOGETHER] ?: 0L
+    }
+
+    fun lastSeenStreakFlow(uid: String): Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[Keys.lastSeenStreak(uid)] ?: -1L
     }
 
     val enabledReminderIdsFlow: Flow<Set<String>> = context.dataStore.data.map { prefs ->
@@ -149,6 +154,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.roomCode(uid))
             prefs.remove(Keys.lastKnownStage(uid))
             prefs.remove(Keys.lastMilestone(uid))
+            prefs.remove(Keys.lastSeenStreak(uid))
         }
     }
 
@@ -184,6 +190,13 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun saveLastSeenStreak(uid: String, streak: Long) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.lastSeenStreak(uid)] = streak
+        }
+    }
+
     suspend fun updateCachedCoupleMetrics(uid: String, bestStreak: Long, daysTogether: Long) {
         if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
@@ -215,6 +228,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.lastMilestone(uid))
             prefs.remove(Keys.bestStreak(uid))
             prefs.remove(Keys.daysTogether(uid))
+            prefs.remove(Keys.lastSeenStreak(uid))
         }
     }
 }

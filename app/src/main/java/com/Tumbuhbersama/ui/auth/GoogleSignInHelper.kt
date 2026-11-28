@@ -8,6 +8,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
 import com.Tumbuhbersama.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -147,7 +149,7 @@ fun onGoogleSignInClicked(
             onAuthCancelled()
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Gagal masuk dengan Google.")
+            onAuthError(formatGoogleSignInError(e))
         }
     }
 }
@@ -219,7 +221,7 @@ fun linkAnonymousAccountWithGoogle(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to link anonymous account with Google", e)
-            onLinkError(e.localizedMessage ?: "Gagal menautkan akun Google.")
+            onLinkError(formatGoogleSignInError(e, "Gagal menautkan akun Google."))
         }
     }
 }
@@ -309,8 +311,25 @@ fun deleteAccount(
             onError("Sesi sudah terlalu lama. Keluar, masuk lagi, lalu ulangi hapus akun.")
         } catch (e: Exception) {
             Log.e(TAG, "Delete account failed", e)
-            onError(e.localizedMessage ?: "Gagal menghapus akun.")
+            onError(formatGoogleSignInError(e, "Gagal menghapus akun."))
         }
+    }
+}
+
+internal fun formatGoogleSignInError(
+    error: Throwable,
+    fallbackMessage: String = "Gagal masuk dengan Google.",
+): String {
+    val rawMessage = error.message.orEmpty()
+    return when {
+        rawMessage.contains("28444") ||
+            rawMessage.contains("Developer console is not set up correctly", ignoreCase = true) ->
+            "Konfigurasi OAuth Google (kode 28444) belum cocok untuk build ini. Pastikan SHA-1 sertifikat penandatangan debug/release sudah didaftarkan di Firebase Console dan Google Sign-In aktif."
+        error is NoCredentialException ->
+            "Belum ada akun Google yang aktif di perangkat/emulator ini. Tambahkan akun Google di Pengaturan perangkat lalu coba lagi."
+        error is GetCredentialException && rawMessage.isNotBlank() ->
+            rawMessage
+        else -> error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackMessage
     }
 }
 

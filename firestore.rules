@@ -138,6 +138,92 @@ service cloud.firestore {
       );
     }
 
+    function roomDoc(roomCode) {
+      return get(/databases/$(database)/documents/rooms/$(roomCode));
+    }
+
+    function roomExists(roomCode) {
+      return exists(/databases/$(database)/documents/rooms/$(roomCode));
+    }
+
+    function isRoomMember(roomCode) {
+      return isSignedIn() &&
+             isValidRoomCode(roomCode) &&
+             roomExists(roomCode) &&
+             request.auth.uid in roomDoc(roomCode).data.memberUids;
+    }
+
+    function isAllowedReaction(emoji) {
+      return emoji is string &&
+             emoji in ['❤️', '🌱', '☀️', '🤗', '😂', '🌸'];
+    }
+
+    function isValidMessageCreate(data, roomCode) {
+      return data.keys().hasOnly([
+               'roomCode',
+               'senderUid',
+               'senderNickname',
+               'senderAvatarColorIndex',
+               'text',
+               'reactions',
+               'readBy',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             data.roomCode == roomCode &&
+             data.senderUid == request.auth.uid &&
+             data.senderNickname is string &&
+             data.senderNickname.size() >= 1 &&
+             data.senderNickname.size() <= 24 &&
+             data.senderAvatarColorIndex is int &&
+             data.senderAvatarColorIndex >= 0 &&
+             data.senderAvatarColorIndex <= 5 &&
+             data.text is string &&
+             data.text.size() >= 1 &&
+             data.text.size() <= 500 &&
+             data.reactions is map &&
+             data.reactions.size() == 0 &&
+             data.readBy is list &&
+             data.readBy == [request.auth.uid] &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidReactionMapUpdate(oldReactions, newReactions, uid) {
+      return newReactions is map &&
+             newReactions.size() <= 2 &&
+             newReactions.diff(oldReactions).affectedKeys().hasOnly([uid]) &&
+             (!(uid in newReactions) || isAllowedReaction(newReactions[uid]));
+    }
+
+    function isValidMessageUpdate(oldData, newData) {
+      let uid = request.auth.uid;
+      let affected = newData.diff(oldData).affectedKeys();
+      return newData.roomCode == oldData.roomCode &&
+             newData.senderUid == oldData.senderUid &&
+             newData.senderNickname == oldData.senderNickname &&
+             newData.senderAvatarColorIndex == oldData.senderAvatarColorIndex &&
+             newData.text == oldData.text &&
+             newData.createdAt == oldData.createdAt &&
+             newData.updatedAt is timestamp &&
+             newData.updatedAt <= request.time &&
+             (
+               (affected.hasOnly(['reactions', 'updatedAt']) &&
+                newData.readBy == oldData.readBy &&
+                isValidReactionMapUpdate(oldData.reactions, newData.reactions, uid)) ||
+               (affected.hasOnly(['readBy', 'updatedAt']) &&
+                newData.reactions == oldData.reactions &&
+                newData.readBy is list &&
+                newData.readBy.size() <= 2 &&
+                newData.readBy.size() > oldData.readBy.size() &&
+                newData.readBy.hasAll(oldData.readBy) &&
+                uid in newData.readBy &&
+                !(uid in oldData.readBy))
+             );
+    }
+
     match /rooms/{roomCode} {
       allow get: if isSignedIn() &&
                     isValidRoomCode(roomCode) &&
@@ -171,6 +257,19 @@ service cloud.firestore {
                        isValidRoomCode(roomCode) &&
                        request.auth.uid in resource.data.memberUids &&
                        resource.data.memberUids.size() == 1;
+
+      match /messages/{messageId} {
+        allow get, list: if isRoomMember(roomCode);
+
+        allow create: if isRoomMember(roomCode) &&
+                         isValidMessageCreate(request.resource.data, roomCode);
+
+        allow update: if isRoomMember(roomCode) &&
+                         isValidMessageUpdate(resource.data, request.resource.data);
+
+        allow delete: if isRoomMember(roomCode) &&
+                         roomDoc(roomCode).data.memberUids.size() == 1;
+      }
     }
   }
 }

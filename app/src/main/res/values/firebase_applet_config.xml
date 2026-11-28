@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <!-- Pakai database default project di google-services.json (server-ba906).
-         Nilai lama menunjuk database project AI Studio lain -> NOT_FOUND. -->
+    <!-- Pakai database default server-ba906 untuk build debug & release agar 1 server. -->
     <string name="firestore_database_id" translatable="false">(default)</string>
 </resources>

@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-tumbuhbe-97b94e25-29ad-4845-9a54-41b5575a0ade",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],
