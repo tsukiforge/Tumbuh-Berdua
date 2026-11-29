@@ -92,8 +92,12 @@ class ChatViewModel(
                 chatRepository.observeMessages(roomCode)
                     .map<List<CoupleMessage>, MessagesUiState> { list ->
                         viewModelScope.launch(Dispatchers.IO) {
-                            runCatching {
+                            try {
                                 writeWidgetMessageState(appContext, list, currentUserId)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // Widget refresh is best-effort and must not affect chat UI.
                             }
                         }
                         MessagesUiState.Ready(list)

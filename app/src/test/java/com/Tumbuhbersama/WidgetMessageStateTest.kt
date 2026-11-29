@@ -28,6 +28,20 @@ class WidgetMessageStateTest {
     }
 
     @Test
+    fun onlyOwnMessages_withRecentTimestamp_stillUsesDefaultText() {
+        val own = CoupleMessage(
+            senderUid = "me",
+            senderNickname = "Aku",
+            text = "Pesanku sendiri",
+            createdAt = timestamp(now),
+        )
+        assertEquals(
+            "Sapa pasanganmu di Tumbuh Berdua! 🌱",
+            WidgetMessageState.fromMessages(listOf(own), "me", now).message,
+        )
+    }
+
+    @Test
     fun partnerMessage_usesLatestPartnerAndFallbackNickname() {
         val partner = CoupleMessage(
             senderUid = "partner",

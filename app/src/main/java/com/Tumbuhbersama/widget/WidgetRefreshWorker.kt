@@ -13,6 +13,7 @@ import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 private const val WIDGET_REFRESH_WORK_NAME = "widget_message_refresh"
@@ -50,19 +51,23 @@ class WidgetRefreshWorker(
 }
 
 suspend fun refreshWidgetNow(context: Context) {
-    runCatching {
-        if (FirebaseApp.getApps(context).isEmpty()) return@runCatching
-        val uid = Firebase.auth.currentUser?.uid ?: return@runCatching
+    try {
+        if (FirebaseApp.getApps(context).isEmpty()) return
+        val uid = Firebase.auth.currentUser?.uid ?: return
         val roomCode = UserPreferencesRepository(context).getRoomCodeOnce(uid)
         if (roomCode.isBlank()) {
             writeWidgetMessageState(context, emptyList(), uid)
-            return@runCatching
+            return
         }
-        val latest = ChatRepository(context).getLatestMessage(roomCode)
+        val recentMessages = ChatRepository(context).getRecentMessages(roomCode)
         writeWidgetMessageState(
             context = context,
-            messages = latest?.let(::listOf).orEmpty(),
+            messages = recentMessages,
             currentUid = uid,
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Widget refresh is best-effort and must never make WorkManager retry forever.
     }
 }
