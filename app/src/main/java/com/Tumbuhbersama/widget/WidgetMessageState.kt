@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
-import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.Tumbuhbersama.data.model.CoupleMessage
 import com.google.firebase.Timestamp
 import java.time.Duration
@@ -73,7 +72,7 @@ suspend fun writeWidgetMessageState(
     val manager = GlanceAppWidgetManager(context)
     val glanceIds: List<GlanceId> = manager.getGlanceIds(CoupleMessageWidget::class.java)
     glanceIds.forEach { glanceId ->
-        updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+        updateAppWidgetState(context, glanceId) { prefs ->
             prefs[CoupleMessageWidget.PreferencesKeys.LATEST_SENDER] = state.sender
             prefs[CoupleMessageWidget.PreferencesKeys.LATEST_MESSAGE] = state.message
             prefs[CoupleMessageWidget.PreferencesKeys.LATEST_TIME] = state.time
