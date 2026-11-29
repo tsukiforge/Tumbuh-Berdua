@@ -3,8 +3,8 @@ package com.Tumbuhbersama.widget
 import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.state.PreferencesGlanceStateDefinition
 import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.state.PreferencesGlanceStateDefinition
 import com.Tumbuhbersama.data.model.CoupleMessage
 import com.google.firebase.Timestamp
 import java.time.Duration
