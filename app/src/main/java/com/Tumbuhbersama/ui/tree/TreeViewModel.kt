@@ -97,6 +97,7 @@ data class TreeScreenState(
     val ambientSoundEnabled: Boolean = true,
     val ambientWeather: AmbientWeather = AmbientWeather.AUTO,
     val chatSummary: ChatSummarySnapshot = ChatSummarySnapshot(),
+    val treeGrowthPulseKey: Int = 0,
 )
 
 class TreeViewModel(
@@ -118,7 +119,11 @@ class TreeViewModel(
     private val _streakPulseKey = MutableStateFlow(0)
     private val _streakCelebration = MutableStateFlow<StreakCelebrationEvent?>(null)
     private val _showStreakCelebration = MutableStateFlow(false)
+    private val _treeGrowthPulseKey = MutableStateFlow(0)
     private var playedMorningEntryAmbience = false
+    private var sessionRoomObserved = false
+    private var lastObservedPartnerWakeDate: String = ""
+    private var lastObservedExp: Long = -1L
 
     private val roomFlow: StateFlow<RoomUiState> = roomRepository.observeRoom(roomCode)
         .map<Room?, RoomUiState> { room -> roomUiStateFor(room, currentUserId) }
@@ -164,6 +169,13 @@ class TreeViewModel(
         CelebrationSnapshot(petalKey, milestone, showOverlay, soundEnabled, weather)
     }
 
+    private val growthAndStreakFlow = combine(
+        streakCelebrationFlow,
+        _treeGrowthPulseKey,
+    ) { streakCel, growthPulseKey ->
+        streakCel to growthPulseKey
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val chatSummaryFlow: StateFlow<ChatSummarySnapshot> = roomFlow
         .flatMapLatest { state ->
@@ -197,9 +209,9 @@ class TreeViewModel(
         roomFlow,
         clockAndActionFlow,
         celebrationFlow,
-        streakCelebrationFlow,
+        growthAndStreakFlow,
         chatSummaryFlow,
-    ) { roomUi, clock, cel, streakCel, chatSummary ->
+    ) { roomUi, clock, cel, (streakCel, growthPulseKey), chatSummary ->
         val daysTogether = if (roomUi is RoomUiState.Ready) {
             computeDaysTogether(roomUi.room, clock.date)
         } else {
@@ -222,6 +234,7 @@ class TreeViewModel(
             ambientSoundEnabled = cel.ambientSoundEnabled,
             ambientWeather = cel.ambientWeather,
             chatSummary = chatSummary,
+            treeGrowthPulseKey = growthPulseKey,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -313,6 +326,7 @@ class TreeViewModel(
                         _streakPulseKey.value = nextPulseKey
                         if (!triggeredCelebration) {
                             _petalCelebrationKey.value += 1
+                            triggeredCelebration = true
                             if (soundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
                                 ambientAudioEngine.playMorningWakeCelebration(stageUpOrBonus = true)
                             }
@@ -326,6 +340,36 @@ class TreeViewModel(
                             _showStreakCelebration.value = true
                         }
                     }
+
+                    val todayStr = today.toString()
+                    val partner = room.partnerOf(currentUserId)
+                    val partnerWakeDate = partner?.lastWakeDate.orEmpty()
+                    val partnerJustCheckedIn = sessionRoomObserved &&
+                        lastObservedPartnerWakeDate != todayStr &&
+                        partnerWakeDate == todayStr
+                    val expIncreased = sessionRoomObserved &&
+                        lastObservedExp >= 0L &&
+                        room.totalExp > lastObservedExp
+
+                    if (partnerJustCheckedIn || expIncreased) {
+                        _treeGrowthPulseKey.value += 1
+                    }
+                    if (partnerJustCheckedIn) {
+                        if (!triggeredCelebration) {
+                            _petalCelebrationKey.value += 1
+                            if (soundEnabled && TreeConfig.isMorningAmbientTime(nowTime)) {
+                                ambientAudioEngine.playMorningWakeCelebration(stageUpOrBonus = false)
+                            }
+                        }
+                        if (!openedMilestoneModal && _bannerMessage.value == null) {
+                            val partnerName = partner?.nickname?.ifBlank { "Pasangan" } ?: "Pasangan"
+                            _bannerMessage.value = "$partnerName baru menyiram pohon! Pohon bertumbuh 🌱"
+                        }
+                    }
+
+                    sessionRoomObserved = true
+                    lastObservedPartnerWakeDate = partnerWakeDate
+                    lastObservedExp = room.totalExp
                 }
             }
         }

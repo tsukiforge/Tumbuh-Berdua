@@ -1,32 +1,45 @@
 package com.Tumbuhbersama.ui.components
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -40,8 +53,17 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.Tumbuhbersama.config.AmbientWeather
+import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.ui.theme.BlushLight
 import com.Tumbuhbersama.ui.theme.BlushRose
@@ -51,13 +73,13 @@ import com.Tumbuhbersama.ui.theme.SageDeep
 import com.Tumbuhbersama.ui.theme.SageLeaf
 import com.Tumbuhbersama.ui.theme.SageMist
 import com.Tumbuhbersama.ui.theme.TrunkBrown
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.time.LocalTime
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class DayPhase { DAWN, DAY, DUSK, NIGHT }
 
@@ -97,12 +119,75 @@ private data class RaindropParticle(
     val alpha: Float,
 )
 
+internal data class TreeGrowthSnapshot(
+    val totalExp: Long,
+    val stage: TreeStage,
+    val meAwakeToday: Boolean,
+    val partnerAwakeToday: Boolean,
+)
+
+internal enum class GrowthReactionType {
+    NONE,
+    SELF_CHECK_IN,
+    PARTNER_CHECK_IN,
+    STAGE_UP,
+}
+
+internal fun evaluateTreeGrowthReaction(
+    previous: TreeGrowthSnapshot?,
+    current: TreeGrowthSnapshot,
+): GrowthReactionType {
+    if (previous == null) return GrowthReactionType.NONE
+    if (current.stage.index > previous.stage.index) return GrowthReactionType.STAGE_UP
+    if (!previous.partnerAwakeToday && current.partnerAwakeToday) return GrowthReactionType.PARTNER_CHECK_IN
+    if ((!previous.meAwakeToday && current.meAwakeToday) || current.totalExp > previous.totalExp) {
+        return GrowthReactionType.SELF_CHECK_IN
+    }
+    return GrowthReactionType.NONE
+}
+
+internal fun computeWithinStageScale(stageProgress: Float): Float {
+    val clamped = stageProgress.coerceIn(0f, 1f)
+    return 0.87f + clamped * 0.17f
+}
+
+internal fun computeGrowthStretchFactor(burstProgress: Float): Float {
+    val t = burstProgress.coerceIn(0f, 1f)
+    if (t <= 0f || t >= 1f) return 0f
+    return when {
+        t < 0.14f -> -0.025f * sin((t / 0.14f) * PI.toFloat())
+        else -> {
+            val u = ((t - 0.14f) / 0.86f).coerceIn(0f, 1f)
+            val envelope = sin(u * PI.toFloat())
+            val bounce = 1f + 0.18f * sin(u * 2.5f * PI.toFloat())
+            0.105f * envelope * bounce
+        }
+    }
+}
+
+internal fun computeStageMorphInScale(transitionProgress: Float): Float {
+    val t = transitionProgress.coerceIn(0f, 1f)
+    if (t >= 1f) return 1f
+    val dampedWave = sin(t * PI.toFloat()) * 0.08f
+    return (0.72f + 0.28f * t + dampedWave).coerceIn(0.68f, 1.09f)
+}
+
+private data class GrowthSparkleMote(
+    val xOffset: Float,
+    val startYOffset: Float,
+    val riseDistance: Float,
+    val swayPhase: Float,
+    val sizeDp: Float,
+    val isBlush: Boolean,
+)
+
 /**
  * Arched botanical capsule window displaying:
  * - Time-of-day or selected ambient weather sky gradient + celestial orb / rain clouds
  * - Floating pastel leaf/pollen particles, raindrops, or night fireflies
  * - Two-tone rolling sage hills
- * - Gently swaying Canvas tree for the current TreeStage
+ * - Gently swaying Canvas tree with smooth continuous EXP scaling, stage-up morphing,
+ *   and nourishment dew + sparkle animations when the user or partner checks in.
  */
 @Composable
 fun BotanicalTreeWindow(
@@ -110,10 +195,18 @@ fun BotanicalTreeWindow(
     currentTime: LocalTime,
     modifier: Modifier = Modifier,
     ambientWeather: AmbientWeather = AmbientWeather.AUTO,
+    totalExp: Long = stage.minExp,
+    meAwakeToday: Boolean = false,
+    partnerAwakeToday: Boolean = false,
+    growthPulseKey: Int = 0,
+    animationsEnabledOverride: Boolean? = null,
     onTreeTap: (() -> Unit)? = null,
 ) {
     val isDark = isSystemInDarkTheme()
     val outlineColor = MaterialTheme.colorScheme.outline
+    val animationsEnabled = animationsEnabledOverride ?: remember {
+        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+    }
     val phase = remember(currentTime.hour, ambientWeather) {
         if (ambientWeather == AmbientWeather.NIGHT) DayPhase.NIGHT else phaseForTime(currentTime)
     }
@@ -121,6 +214,86 @@ fun BotanicalTreeWindow(
     val isNightScene = phase == DayPhase.NIGHT || ambientWeather == AmbientWeather.NIGHT
     val scope = rememberCoroutineScope()
     val tapGust = remember { Animatable(0f) }
+
+    val targetStageProgress = remember(totalExp) { TreeConfig.progressToNextStage(totalExp) }
+    val animatedStageProgress by animateFloatAsState(
+        targetValue = targetStageProgress,
+        animationSpec = if (animationsEnabled) {
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessVeryLow)
+        } else {
+            tween(durationMillis = 0)
+        },
+        label = "within_stage_progress",
+    )
+
+    var previousSnapshot by remember { mutableStateOf<TreeGrowthSnapshot?>(null) }
+    var previousStage by remember { mutableStateOf(stage) }
+    var activeReaction by remember { mutableStateOf(GrowthReactionType.NONE) }
+    var lastPulseKey by remember { mutableIntStateOf(growthPulseKey) }
+    val growthBurst = remember { Animatable(0f) }
+    val stageTransition = remember { Animatable(1f) }
+
+    val currentSnapshot = remember(totalExp, stage, meAwakeToday, partnerAwakeToday) {
+        TreeGrowthSnapshot(
+            totalExp = totalExp,
+            stage = stage,
+            meAwakeToday = meAwakeToday,
+            partnerAwakeToday = partnerAwakeToday,
+        )
+    }
+
+    LaunchedEffect(currentSnapshot, growthPulseKey, animationsEnabled) {
+        val detected = evaluateTreeGrowthReaction(previousSnapshot, currentSnapshot)
+        val forcedPulse = growthPulseKey > lastPulseKey && previousSnapshot != null
+        val reaction = when {
+            detected != GrowthReactionType.NONE -> detected
+            forcedPulse -> GrowthReactionType.PARTNER_CHECK_IN
+            else -> GrowthReactionType.NONE
+        }
+
+        val stageChanged = previousSnapshot != null && currentSnapshot.stage != previousSnapshot?.stage
+        if (stageChanged) {
+            previousStage = previousSnapshot?.stage ?: stage
+        }
+        previousSnapshot = currentSnapshot
+        lastPulseKey = growthPulseKey
+
+        if (stageChanged) {
+            if (animationsEnabled) {
+                launch {
+                    stageTransition.snapTo(0f)
+                    stageTransition.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 1250, easing = FastOutSlowInEasing),
+                    )
+                    previousStage = stage
+                }
+            } else {
+                stageTransition.snapTo(1f)
+                previousStage = stage
+            }
+        }
+
+        if (reaction != GrowthReactionType.NONE) {
+            activeReaction = reaction
+            if (animationsEnabled) {
+                launch {
+                    tapGust.snapTo(0f)
+                    tapGust.animateTo(5.2f, tween(durationMillis = 240, easing = FastOutSlowInEasing))
+                    tapGust.animateTo(-3.4f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+                    tapGust.animateTo(1.8f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+                    tapGust.animateTo(0f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+                }
+                growthBurst.snapTo(0f)
+                growthBurst.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 2300, easing = FastOutSlowInEasing),
+                )
+                growthBurst.snapTo(0f)
+            }
+            activeReaction = GrowthReactionType.NONE
+        }
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "botanical_motion")
     val swayAngle by infiniteTransition.animateFloat(
@@ -150,6 +323,15 @@ fun BotanicalTreeWindow(
         ),
         label = "rain_progress",
     )
+    val vitalityPulse by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "vitality_pulse",
+    )
 
     val particles = remember {
         val rng = Random(42)
@@ -177,10 +359,24 @@ fun BotanicalTreeWindow(
             )
         }
     }
+    val growthMotes = remember {
+        val rng = Random(108)
+        List(12) { idx ->
+            GrowthSparkleMote(
+                xOffset = -0.24f + rng.nextFloat() * 0.48f,
+                startYOffset = rng.nextFloat() * 0.18f,
+                riseDistance = 0.18f + rng.nextFloat() * 0.20f,
+                swayPhase = rng.nextFloat() * (2f * PI.toFloat()),
+                sizeDp = 3.2f + rng.nextFloat() * 3.4f,
+                isBlush = idx % 2 == 0,
+            )
+        }
+    }
 
     val interactionSource = remember { MutableInteractionSource() }
-    val interactiveModifier = if (onTreeTap != null) {
-        modifier
+    val canvasModifier = if (onTreeTap != null) {
+        Modifier
+            .fillMaxSize()
             .testTag("botanical_tree_window")
             .semantics {
                 contentDescription = "Jendela pohon bersama. Ketuk untuk menyentuh dedaunan."
@@ -190,106 +386,221 @@ fun BotanicalTreeWindow(
                 indication = null,
                 role = Role.Button,
                 onClick = {
-                    scope.launch {
-                        tapGust.snapTo(0f)
-                        tapGust.animateTo(4.2f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
-                        tapGust.animateTo(-2.8f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
-                        tapGust.animateTo(0f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+                    if (animationsEnabled) {
+                        scope.launch {
+                            tapGust.snapTo(0f)
+                            tapGust.animateTo(4.2f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                            tapGust.animateTo(-2.8f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+                            tapGust.animateTo(0f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+                        }
                     }
                     onTreeTap()
                 },
             )
     } else {
-        modifier.testTag("botanical_tree_window")
+        Modifier
+            .fillMaxSize()
+            .testTag("botanical_tree_window")
     }
 
-    Canvas(modifier = interactiveModifier) {
-        val w = size.width
-        val h = size.height
-        val cornerBottom = 28.dp.toPx()
-        val archRadius = (w * 0.48f).coerceAtLeast(cornerBottom)
+    Box(modifier = modifier) {
+        Canvas(modifier = canvasModifier) {
+            val w = size.width
+            val h = size.height
+            val cornerBottom = 28.dp.toPx()
+            val archRadius = (w * 0.48f).coerceAtLeast(cornerBottom)
 
-        // Outer hairline border + inner capsule arch
-        val outerPath = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    rect = Rect(0f, 0f, w, h),
-                    topLeft = CornerRadius(archRadius, archRadius),
-                    topRight = CornerRadius(archRadius, archRadius),
-                    bottomLeft = CornerRadius(cornerBottom, cornerBottom),
-                    bottomRight = CornerRadius(cornerBottom, cornerBottom),
+            // Outer hairline border + inner capsule arch
+            val outerPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        rect = Rect(0f, 0f, w, h),
+                        topLeft = CornerRadius(archRadius, archRadius),
+                        topRight = CornerRadius(archRadius, archRadius),
+                        bottomLeft = CornerRadius(cornerBottom, cornerBottom),
+                        bottomRight = CornerRadius(cornerBottom, cornerBottom),
+                    ),
                 )
-            )
-        }
+            }
 
-        val inset = 5.dp.toPx()
-        val innerW = (w - inset * 2f).coerceAtLeast(1f)
-        val innerH = (h - inset * 2f).coerceAtLeast(1f)
-        val innerArch = (innerW * 0.48f).coerceAtLeast(24.dp.toPx())
-        val innerBottom = (cornerBottom - inset).coerceAtLeast(16.dp.toPx())
-        val innerPath = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    rect = Rect(inset, inset, inset + innerW, inset + innerH),
-                    topLeft = CornerRadius(innerArch, innerArch),
-                    topRight = CornerRadius(innerArch, innerArch),
-                    bottomLeft = CornerRadius(innerBottom, innerBottom),
-                    bottomRight = CornerRadius(innerBottom, innerBottom),
+            val inset = 5.dp.toPx()
+            val innerW = (w - inset * 2f).coerceAtLeast(1f)
+            val innerH = (h - inset * 2f).coerceAtLeast(1f)
+            val innerArch = (innerW * 0.48f).coerceAtLeast(24.dp.toPx())
+            val innerBottom = (cornerBottom - inset).coerceAtLeast(16.dp.toPx())
+            val innerPath = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        rect = Rect(inset, inset, inset + innerW, inset + innerH),
+                        topLeft = CornerRadius(innerArch, innerArch),
+                        topRight = CornerRadius(innerArch, innerArch),
+                        bottomLeft = CornerRadius(innerBottom, innerBottom),
+                        bottomRight = CornerRadius(innerBottom, innerBottom),
+                    ),
                 )
-            )
-        }
+            }
 
-        drawPath(
-            path = outerPath,
-            color = outlineColor.copy(alpha = 0.75f),
-            style = Stroke(width = 1.2.dp.toPx()),
-        )
+            drawPath(
+                path = outerPath,
+                color = outlineColor.copy(alpha = 0.75f),
+                style = Stroke(width = 1.2.dp.toPx()),
+            )
 
-        clipPath(innerPath) {
-            drawSkyBackdrop(
-                phase = phase,
-                isDark = isDark,
-                isRainy = isRainy,
-                w = w,
-                h = h,
-            )
-            drawFloatingLeaves(
-                particles = particles,
-                progress = particleProgress,
-                w = w,
-                h = h,
-                isNight = isNightScene || isDark,
-            )
-            if (isNightScene) {
-                drawNightFireflies(
+            clipPath(innerPath) {
+                drawSkyBackdrop(
+                    phase = phase,
+                    isDark = isDark,
+                    isRainy = isRainy,
+                    w = w,
+                    h = h,
+                )
+                drawFloatingLeaves(
                     particles = particles,
-                    progress = particleProgress,
+                    progress = if (animationsEnabled) particleProgress else 0.25f,
                     w = w,
                     h = h,
+                    isNight = isNightScene || isDark,
                 )
+                if (isNightScene) {
+                    drawNightFireflies(
+                        particles = particles,
+                        progress = if (animationsEnabled) particleProgress else 0.35f,
+                        w = w,
+                        h = h,
+                    )
+                }
+                drawHills(w = w, h = h, isDark = isDark || isRainy || isNightScene)
+
+                val burstVal = if (animationsEnabled) growthBurst.value else 0f
+                val effectiveSway = if (animationsEnabled) {
+                    (if (isRainy) swayAngle * 1.2f else swayAngle) + tapGust.value
+                } else {
+                    0f
+                }
+
+                if (partnerAwakeToday || meAwakeToday || burstVal > 0f) {
+                    drawTreeVitalityAura(
+                        stage = stage,
+                        w = w,
+                        h = h,
+                        partnerAwakeToday = partnerAwakeToday,
+                        meAwakeToday = meAwakeToday,
+                        vitalityPulse = if (animationsEnabled) vitalityPulse else 0.6f,
+                        burstProgress = burstVal,
+                    )
+                }
+
+                val withinScale = computeWithinStageScale(animatedStageProgress)
+                val burstStretch = computeGrowthStretchFactor(burstVal)
+                val transitionVal = stageTransition.value
+
+                if (transitionVal < 1f && previousStage != stage) {
+                    val outAlpha = (1f - transitionVal).coerceIn(0f, 1f)
+                    val outScale = (1f - transitionVal * 0.14f) * withinScale
+                    drawBotanicalTree(
+                        stage = previousStage,
+                        swayDegrees = effectiveSway,
+                        w = w,
+                        h = h,
+                        growthProgress = 1f,
+                        scaleX = outScale,
+                        scaleY = outScale,
+                        alphaScale = outAlpha,
+                    )
+                    val inScale = computeStageMorphInScale(transitionVal) * withinScale + burstStretch
+                    drawBotanicalTree(
+                        stage = stage,
+                        swayDegrees = effectiveSway,
+                        w = w,
+                        h = h,
+                        growthProgress = animatedStageProgress,
+                        scaleX = (inScale - burstStretch * 0.45f).coerceAtLeast(0.6f),
+                        scaleY = inScale.coerceAtLeast(0.6f),
+                        alphaScale = transitionVal.coerceIn(0f, 1f),
+                    )
+                } else {
+                    val scaleY = withinScale + burstStretch
+                    val scaleX = withinScale + burstStretch * 0.45f
+                    drawBotanicalTree(
+                        stage = stage,
+                        swayDegrees = effectiveSway,
+                        w = w,
+                        h = h,
+                        growthProgress = animatedStageProgress,
+                        scaleX = scaleX,
+                        scaleY = scaleY,
+                        alphaScale = 1f,
+                    )
+                }
+
+                if (burstVal > 0f) {
+                    drawCheckInNourishmentEffect(
+                        stage = stage,
+                        burstProgress = burstVal,
+                        motes = growthMotes,
+                        isPartnerReaction = activeReaction == GrowthReactionType.PARTNER_CHECK_IN,
+                        w = w,
+                        h = h,
+                    )
+                }
+
+                if (isRainy) {
+                    drawRaindrops(
+                        raindrops = raindrops,
+                        progress = if (animationsEnabled) rainProgress else 0.3f,
+                        w = w,
+                        h = h,
+                    )
+                }
             }
-            drawHills(w = w, h = h, isDark = isDark || isRainy || isNightScene)
-            drawBotanicalTree(
-                stage = stage,
-                swayDegrees = (if (isRainy) swayAngle * 1.2f else swayAngle) + tapGust.value,
-                w = w,
-                h = h,
+
+            drawPath(
+                path = innerPath,
+                color = outlineColor.copy(alpha = 0.45f),
+                style = Stroke(width = 1.dp.toPx()),
             )
-            if (isRainy) {
-                drawRaindrops(
-                    raindrops = raindrops,
-                    progress = rainProgress,
-                    w = w,
-                    h = h,
-                )
-            }
         }
 
-        drawPath(
-            path = innerPath,
-            color = outlineColor.copy(alpha = 0.45f),
-            style = Stroke(width = 1.dp.toPx()),
-        )
+        val reactionCaption = when (activeReaction) {
+            GrowthReactionType.STAGE_UP -> "Naik tahap! Pohon tumbuh ✨"
+            GrowthReactionType.PARTNER_CHECK_IN -> "Pasangan menyiram pohon 🌱"
+            GrowthReactionType.SELF_CHECK_IN -> "Pohon tersiram segar 💧"
+            GrowthReactionType.NONE -> null
+        }
+        var displayedReactionCaption by remember { mutableStateOf<String?>(null) }
+        if (reactionCaption != null) {
+            displayedReactionCaption = reactionCaption
+        }
+        AnimatedVisibility(
+            visible = reactionCaption != null && animationsEnabled,
+            enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.88f, animationSpec = tween(280)),
+            exit = fadeOut(tween(260)) + scaleOut(targetScale = 0.92f, animationSpec = tween(220)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp, start = 12.dp, end = 12.dp),
+        ) {
+            val captionToRender = reactionCaption ?: displayedReactionCaption
+            if (captionToRender != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = CreamPaper.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, SageMist),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .semantics(mergeDescendants = true) {
+                            liveRegion = LiveRegionMode.Polite
+                        }
+                        .testTag("tree_growth_reaction_pill"),
+                ) {
+                    Text(
+                        text = captionToRender,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = SageDeep,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -577,20 +888,159 @@ private fun DrawScope.drawHills(w: Float, h: Float, isDark: Boolean) {
 
 private val NightGrassColor = Color(0xFF7B987D)
 
-private fun DrawScope.drawBotanicalTree(
+private fun Color.scaleAlpha(factor: Float): Color =
+    copy(alpha = (alpha * factor).coerceIn(0f, 1f))
+
+private fun canopyTopFractionFor(stage: TreeStage): Float = when (stage) {
+    TreeStage.SPROUT -> 0.62f
+    TreeStage.SAPLING -> 0.49f
+    TreeStage.YOUNG_TREE -> 0.34f
+    TreeStage.TALL_TREE -> 0.25f
+}
+
+private fun DrawScope.drawTreeVitalityAura(
     stage: TreeStage,
-    swayDegrees: Float,
+    w: Float,
+    h: Float,
+    partnerAwakeToday: Boolean,
+    meAwakeToday: Boolean,
+    vitalityPulse: Float,
+    burstProgress: Float,
+) {
+    val baseX = w * 0.50f
+    val baseY = h * 0.768f
+    val canopyCenterY = h * canopyTopFractionFor(stage)
+    val baseAlpha = when {
+        partnerAwakeToday && meAwakeToday -> 0.24f
+        partnerAwakeToday || meAwakeToday -> 0.15f
+        else -> 0f
+    }
+    val burstBoost = if (burstProgress > 0f) {
+        sin(burstProgress.coerceIn(0f, 1f) * PI.toFloat()) * 0.28f
+    } else {
+        0f
+    }
+    val auraAlpha = (baseAlpha * (0.75f + 0.25f * vitalityPulse) + burstBoost).coerceIn(0f, 0.55f)
+    if (auraAlpha <= 0f) return
+
+    val glowColor = if (partnerAwakeToday) BlushLight else SageMist
+    val radius = w * (0.28f + burstProgress * 0.12f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                glowColor.copy(alpha = auraAlpha),
+                SageMist.copy(alpha = auraAlpha * 0.45f),
+                Color.Transparent,
+            ),
+            center = Offset(baseX, canopyCenterY),
+            radius = radius * 1.45f,
+        ),
+        radius = radius * 1.45f,
+        center = Offset(baseX, canopyCenterY),
+    )
+
+    if (burstProgress > 0.08f) {
+        val ringT = ((burstProgress - 0.08f) / 0.72f).coerceIn(0f, 1f)
+        val ringAlpha = (1f - ringT) * 0.48f
+        drawOval(
+            color = glowColor.copy(alpha = ringAlpha),
+            topLeft = Offset(baseX - w * (0.10f + ringT * 0.16f), baseY - 5.dp.toPx()),
+            size = Size(w * (0.20f + ringT * 0.32f), 11.dp.toPx()),
+            style = Stroke(width = 1.6.dp.toPx()),
+        )
+    }
+}
+
+private fun DrawScope.drawCheckInNourishmentEffect(
+    stage: TreeStage,
+    burstProgress: Float,
+    motes: List<GrowthSparkleMote>,
+    isPartnerReaction: Boolean,
     w: Float,
     h: Float,
 ) {
     val baseX = w * 0.50f
     val baseY = h * 0.768f
+    val canopyY = h * canopyTopFractionFor(stage)
 
-    when (stage) {
-        TreeStage.SPROUT -> drawSprout(baseX, baseY, swayDegrees, w, h)
-        TreeStage.SAPLING -> drawSapling(baseX, baseY, swayDegrees, w, h)
-        TreeStage.YOUNG_TREE -> drawYoungTree(baseX, baseY, swayDegrees, w, h)
-        TreeStage.TALL_TREE -> drawTallTree(baseX, baseY, swayDegrees, w, h)
+    // Phase 1: Soft morning dew drops arcing down to the canopy & roots
+    if (burstProgress < 0.56f) {
+        val dewPhase = (burstProgress / 0.56f).coerceIn(0f, 1f)
+        val dewFade = sin(dewPhase * PI.toFloat()).coerceIn(0f, 1f)
+        val dropOffsets = listOf(-0.14f, -0.07f, 0f, 0.08f, 0.15f)
+        dropOffsets.forEachIndexed { idx, xOff ->
+            val startY = canopyY - h * (0.18f + (idx % 2) * 0.05f)
+            val endY = baseY - h * (0.04f + (idx % 3) * 0.06f)
+            val y = startY + (endY - startY) * dewPhase
+            val x = baseX + w * xOff * (1f - dewPhase * 0.25f)
+            val dropLen = 7.dp.toPx()
+            drawLine(
+                color = Color(0xFF9CD8D3).copy(alpha = 0.78f * dewFade),
+                start = Offset(x, y - dropLen),
+                end = Offset(x, y),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = CreamPaper.copy(alpha = 0.85f * dewFade),
+                radius = 1.4.dp.toPx(),
+                center = Offset(x, y),
+            )
+        }
+    }
+
+    // Phase 2 & 3: Rising botanical sparkles & heart-leaf motes from canopy
+    if (burstProgress > 0.18f) {
+        val riseT = ((burstProgress - 0.18f) / 0.82f).coerceIn(0f, 1f)
+        val fade = sin(riseT * PI.toFloat()).coerceIn(0f, 1f)
+        motes.forEach { mote ->
+            val x = baseX + w * mote.xOffset + sin(riseT * 2f * PI.toFloat() + mote.swayPhase) * 6.dp.toPx()
+            val y = (canopyY + h * mote.startYOffset) - h * mote.riseDistance * riseT
+            val sz = mote.sizeDp.dp.toPx()
+            val color = when {
+                isPartnerReaction && mote.isBlush -> BlushRose
+                mote.isBlush -> BlushLight
+                else -> SageMist
+            }
+            rotate(degrees = riseT * 120f + mote.swayPhase * 30f, pivot = Offset(x, y)) {
+                val leafPath = Path().apply {
+                    moveTo(x - sz, y)
+                    quadraticTo(x, y - sz * 0.8f, x + sz, y)
+                    quadraticTo(x, y + sz * 0.8f, x - sz, y)
+                    close()
+                }
+                drawPath(path = leafPath, color = color.copy(alpha = 0.88f * fade))
+            }
+            drawCircle(
+                color = CreamPaper.copy(alpha = 0.72f * fade),
+                radius = 1.4.dp.toPx(),
+                center = Offset(x, y),
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawBotanicalTree(
+    stage: TreeStage,
+    swayDegrees: Float,
+    w: Float,
+    h: Float,
+    growthProgress: Float = 0.5f,
+    scaleX: Float = 1f,
+    scaleY: Float = 1f,
+    alphaScale: Float = 1f,
+) {
+    if (alphaScale <= 0.01f) return
+    val baseX = w * 0.50f
+    val baseY = h * 0.768f
+
+    scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset(baseX, baseY)) {
+        when (stage) {
+            TreeStage.SPROUT -> drawSprout(baseX, baseY, swayDegrees, w, h, growthProgress, alphaScale)
+            TreeStage.SAPLING -> drawSapling(baseX, baseY, swayDegrees, w, h, growthProgress, alphaScale)
+            TreeStage.YOUNG_TREE -> drawYoungTree(baseX, baseY, swayDegrees, w, h, growthProgress, alphaScale)
+            TreeStage.TALL_TREE -> drawTallTree(baseX, baseY, swayDegrees, w, h, growthProgress, alphaScale)
+        }
     }
 }
 
@@ -600,8 +1050,10 @@ private fun DrawScope.drawSprout(
     sway: Float,
     w: Float,
     h: Float,
+    growthProgress: Float,
+    alphaScale: Float,
 ) {
-    val stemHeight = h * 0.14f
+    val stemHeight = h * (0.132f + growthProgress * 0.022f)
     rotate(degrees = sway * 0.7f, pivot = Offset(baseX, baseY)) {
         val stemPath = Path().apply {
             moveTo(baseX - 2.2.dp.toPx(), baseY)
@@ -609,11 +1061,12 @@ private fun DrawScope.drawSprout(
             quadraticTo(baseX + 3.dp.toPx(), baseY - stemHeight * 0.5f, baseX + 2.2.dp.toPx(), baseY)
             close()
         }
-        drawPath(stemPath, color = TrunkBrown)
+        drawPath(stemPath, color = TrunkBrown.scaleAlpha(alphaScale))
 
         val topY = baseY - stemHeight * 0.85f
-        val leafW = w * 0.14f
-        val leafH = h * 0.048f
+        val leafScale = 0.92f + growthProgress * 0.16f
+        val leafW = w * 0.14f * leafScale
+        val leafH = h * 0.048f * leafScale
 
         // Left leaf
         val leftLeaf = Path().apply {
@@ -630,7 +1083,7 @@ private fun DrawScope.drawSprout(
             )
             close()
         }
-        drawPath(leftLeaf, color = SageDeep)
+        drawPath(leftLeaf, color = SageDeep.scaleAlpha(alphaScale))
 
         // Right leaf
         val rightLeaf = Path().apply {
@@ -647,14 +1100,22 @@ private fun DrawScope.drawSprout(
             )
             close()
         }
-        drawPath(rightLeaf, color = SageLeaf)
+        drawPath(rightLeaf, color = SageLeaf.scaleAlpha(alphaScale))
 
-        // Tiny tender shoot bud at top
+        // Unfurling shoot bud that blooms subtly as EXP increases
         drawCircle(
-            color = SageMist,
-            radius = 3.dp.toPx(),
+            color = SageMist.scaleAlpha(alphaScale),
+            radius = (2.8f + growthProgress * 1.6f).dp.toPx(),
             center = Offset(baseX, topY - 8.dp.toPx()),
         )
+        if (growthProgress > 0.55f) {
+            val budAlpha = ((growthProgress - 0.55f) / 0.45f).coerceIn(0f, 1f) * alphaScale
+            drawCircle(
+                color = BlushLight.scaleAlpha(budAlpha),
+                radius = 2.2.dp.toPx(),
+                center = Offset(baseX, topY - 12.dp.toPx()),
+            )
+        }
     }
 }
 
@@ -664,8 +1125,10 @@ private fun DrawScope.drawSapling(
     sway: Float,
     w: Float,
     h: Float,
+    growthProgress: Float,
+    alphaScale: Float,
 ) {
-    val trunkH = h * 0.27f
+    val trunkH = h * (0.255f + growthProgress * 0.025f)
     rotate(degrees = sway * 0.85f, pivot = Offset(baseX, baseY)) {
         // Curving tapered trunk
         val trunk = Path().apply {
@@ -683,46 +1146,47 @@ private fun DrawScope.drawSapling(
             )
             close()
         }
-        drawPath(trunk, color = TrunkBrown)
+        drawPath(trunk, color = TrunkBrown.scaleAlpha(alphaScale))
 
         // Secondary branches
         val branchStart = Offset(baseX - 2.dp.toPx(), baseY - trunkH * 0.62f)
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = branchStart,
             end = Offset(baseX - w * 0.13f, baseY - trunkH * 0.92f),
             strokeWidth = 3.dp.toPx(),
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = Offset(baseX - 1.dp.toPx(), baseY - trunkH * 0.76f),
             end = Offset(baseX + w * 0.12f, baseY - trunkH * 0.96f),
             strokeWidth = 2.6.dp.toPx(),
             cap = StrokeCap.Round,
         )
 
+        val crownScale = 0.94f + growthProgress * 0.10f
         // Faceted layered leaf canopy clusters
         drawCanopyCluster(
             center = Offset(baseX - w * 0.13f, baseY - trunkH * 0.95f),
-            radiusX = w * 0.14f,
-            radiusY = h * 0.068f,
-            baseColor = SageDeep,
-            highlightColor = SageMist,
+            radiusX = w * 0.14f * crownScale,
+            radiusY = h * 0.068f * crownScale,
+            baseColor = SageDeep.scaleAlpha(alphaScale),
+            highlightColor = SageMist.scaleAlpha(alphaScale),
         )
         drawCanopyCluster(
             center = Offset(baseX + w * 0.12f, baseY - trunkH * 0.98f),
-            radiusX = w * 0.13f,
-            radiusY = h * 0.062f,
-            baseColor = SageLeaf,
-            highlightColor = SageMist,
+            radiusX = w * 0.13f * crownScale,
+            radiusY = h * 0.062f * crownScale,
+            baseColor = SageLeaf.scaleAlpha(alphaScale),
+            highlightColor = SageMist.scaleAlpha(alphaScale),
         )
         drawCanopyCluster(
             center = Offset(baseX, baseY - trunkH * 1.12f),
-            radiusX = w * 0.15f,
-            radiusY = h * 0.075f,
-            baseColor = SageLeaf,
-            highlightColor = Color(0xFFBDD0B4),
+            radiusX = w * 0.15f * crownScale,
+            radiusY = h * 0.075f * crownScale,
+            baseColor = SageLeaf.scaleAlpha(alphaScale),
+            highlightColor = Color(0xFFBDD0B4).scaleAlpha(alphaScale),
         )
     }
 }
@@ -733,8 +1197,10 @@ private fun DrawScope.drawYoungTree(
     sway: Float,
     w: Float,
     h: Float,
+    growthProgress: Float,
+    alphaScale: Float,
 ) {
-    val trunkH = h * 0.40f
+    val trunkH = h * (0.385f + growthProgress * 0.025f)
     rotate(degrees = sway * 0.75f, pivot = Offset(baseX, baseY)) {
         val trunk = Path().apply {
             moveTo(baseX - 7.5.dp.toPx(), baseY)
@@ -751,46 +1217,54 @@ private fun DrawScope.drawYoungTree(
             )
             close()
         }
-        drawPath(trunk, color = TrunkBrown)
+        drawPath(trunk, color = TrunkBrown.scaleAlpha(alphaScale))
 
         // Poised branches
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = Offset(baseX + 1.dp.toPx(), baseY - trunkH * 0.74f),
             end = Offset(baseX - w * 0.15f, baseY - trunkH * 0.98f),
             strokeWidth = 3.5.dp.toPx(),
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = Offset(baseX + 2.dp.toPx(), baseY - trunkH * 0.80f),
             end = Offset(baseX + w * 0.14f, baseY - trunkH * 1.02f),
             strokeWidth = 3.dp.toPx(),
             cap = StrokeCap.Round,
         )
 
+        val crownScale = 0.95f + growthProgress * 0.09f
         // Layered tall canopy
         drawCanopyCluster(
             center = Offset(baseX - w * 0.15f, baseY - trunkH * 1.00f),
-            radiusX = w * 0.15f,
-            radiusY = h * 0.082f,
-            baseColor = SageDeep,
-            highlightColor = SageMist,
+            radiusX = w * 0.15f * crownScale,
+            radiusY = h * 0.082f * crownScale,
+            baseColor = SageDeep.scaleAlpha(alphaScale),
+            highlightColor = SageMist.scaleAlpha(alphaScale),
         )
         drawCanopyCluster(
             center = Offset(baseX + w * 0.14f, baseY - trunkH * 1.04f),
-            radiusX = w * 0.15f,
-            radiusY = h * 0.080f,
-            baseColor = SageLeaf,
-            highlightColor = SageMist,
+            radiusX = w * 0.15f * crownScale,
+            radiusY = h * 0.080f * crownScale,
+            baseColor = SageLeaf.scaleAlpha(alphaScale),
+            highlightColor = SageMist.scaleAlpha(alphaScale),
         )
         drawCanopyCluster(
             center = Offset(baseX - w * 0.03f, baseY - trunkH * 1.17f),
-            radiusX = w * 0.17f,
-            radiusY = h * 0.095f,
-            baseColor = SageLeaf,
-            highlightColor = Color(0xFFC2D4B9),
+            radiusX = w * 0.17f * crownScale,
+            radiusY = h * 0.095f * crownScale,
+            baseColor = SageLeaf.scaleAlpha(alphaScale),
+            highlightColor = Color(0xFFC2D4B9).scaleAlpha(alphaScale),
         )
+
+        // Early blush buds appear gradually as Young Tree approaches Tall Tree
+        if (growthProgress > 0.45f) {
+            val budAlpha = ((growthProgress - 0.45f) / 0.55f).coerceIn(0f, 1f) * alphaScale
+            drawBlossom(Offset(baseX - w * 0.10f, baseY - trunkH * 1.04f), radius = 3.8.dp.toPx(), alphaScale = budAlpha)
+            drawBlossom(Offset(baseX + w * 0.09f, baseY - trunkH * 1.08f), radius = 3.5.dp.toPx(), alphaScale = budAlpha)
+        }
     }
 }
 
@@ -800,8 +1274,10 @@ private fun DrawScope.drawTallTree(
     sway: Float,
     w: Float,
     h: Float,
+    growthProgress: Float,
+    alphaScale: Float,
 ) {
-    val trunkH = h * 0.48f
+    val trunkH = h * (0.475f + growthProgress * 0.012f)
     rotate(degrees = sway * 0.65f, pivot = Offset(baseX, baseY)) {
         // Majestic curved trunk
         val trunk = Path().apply {
@@ -819,19 +1295,19 @@ private fun DrawScope.drawTallTree(
             )
             close()
         }
-        drawPath(trunk, color = TrunkBrown)
+        drawPath(trunk, color = TrunkBrown.scaleAlpha(alphaScale))
 
         // Graceful upper boughs
         val forkY = baseY - trunkH * 0.76f
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = Offset(baseX - 2.dp.toPx(), forkY),
             end = Offset(baseX - w * 0.18f, baseY - trunkH * 1.02f),
             strokeWidth = 4.dp.toPx(),
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = TrunkBrown,
+            color = TrunkBrown.scaleAlpha(alphaScale),
             start = Offset(baseX + 2.dp.toPx(), forkY - 8.dp.toPx()),
             end = Offset(baseX + w * 0.17f, baseY - trunkH * 1.04f),
             strokeWidth = 3.8.dp.toPx(),
@@ -844,10 +1320,10 @@ private fun DrawScope.drawTallTree(
         val topCenter = Offset(baseX, baseY - trunkH * 1.21f)
         val midCenter = Offset(baseX - w * 0.02f, baseY - trunkH * 0.96f)
 
-        drawCanopyCluster(leftCenter, w * 0.16f, h * 0.085f, SageDeep, SageMist)
-        drawCanopyCluster(rightCenter, w * 0.16f, h * 0.085f, SageDeep, SageMist)
-        drawCanopyCluster(midCenter, w * 0.18f, h * 0.085f, SageLeaf, Color(0xFFB8CCB0))
-        drawCanopyCluster(topCenter, w * 0.18f, h * 0.095f, SageLeaf, Color(0xFFC5D7BC))
+        drawCanopyCluster(leftCenter, w * 0.16f, h * 0.085f, SageDeep.scaleAlpha(alphaScale), SageMist.scaleAlpha(alphaScale))
+        drawCanopyCluster(rightCenter, w * 0.16f, h * 0.085f, SageDeep.scaleAlpha(alphaScale), SageMist.scaleAlpha(alphaScale))
+        drawCanopyCluster(midCenter, w * 0.18f, h * 0.085f, SageLeaf.scaleAlpha(alphaScale), Color(0xFFB8CCB0).scaleAlpha(alphaScale))
+        drawCanopyCluster(topCenter, w * 0.18f, h * 0.095f, SageLeaf.scaleAlpha(alphaScale), Color(0xFFC5D7BC).scaleAlpha(alphaScale))
 
         // Blush blossoms
         val blossomSpots = listOf(
@@ -859,7 +1335,7 @@ private fun DrawScope.drawTallTree(
             Offset(midCenter.x, midCenter.y + h * 0.01f),
         )
         blossomSpots.forEach { pos ->
-            drawBlossom(pos, radius = 5.5.dp.toPx())
+            drawBlossom(pos, radius = 5.5.dp.toPx(), alphaScale = alphaScale)
         }
 
         // Rosy-coral fruits
@@ -871,9 +1347,9 @@ private fun DrawScope.drawTallTree(
             Offset(midCenter.x + w * 0.08f, midCenter.y - h * 0.01f),
         )
         fruitSpots.forEach { pos ->
-            drawCircle(color = BlushRose, radius = 4.2.dp.toPx(), center = pos)
+            drawCircle(color = BlushRose.scaleAlpha(alphaScale), radius = 4.2.dp.toPx(), center = pos)
             drawCircle(
-                color = CreamPaper.copy(alpha = 0.7f),
+                color = CreamPaper.copy(alpha = 0.7f * alphaScale),
                 radius = 1.3.dp.toPx(),
                 center = Offset(pos.x - 1.3.dp.toPx(), pos.y - 1.3.dp.toPx()),
             )
@@ -895,30 +1371,30 @@ private fun DrawScope.drawCanopyCluster(
         size = Size(radiusX * 2f, radiusY * 1.7f),
     )
     drawOval(
-        color = highlightColor.copy(alpha = 0.75f),
+        color = highlightColor.copy(alpha = highlightColor.alpha * 0.75f),
         topLeft = Offset(center.x - radiusX * 0.72f, center.y - radiusY * 0.95f),
         size = Size(radiusX * 1.44f, radiusY * 1.25f),
     )
     drawOval(
-        color = baseColor.copy(alpha = 0.85f),
+        color = baseColor.copy(alpha = baseColor.alpha * 0.85f),
         topLeft = Offset(center.x - radiusX * 0.95f, center.y - radiusY * 0.35f),
         size = Size(radiusX * 1.05f, radiusY * 1.15f),
     )
 }
 
-private fun DrawScope.drawBlossom(center: Offset, radius: Float) {
+private fun DrawScope.drawBlossom(center: Offset, radius: Float, alphaScale: Float = 1f) {
     for (i in 0 until 5) {
         val angle = (i * 72f) * (PI / 180.0)
         val px = center.x + (cos(angle) * radius * 0.65f).toFloat()
         val py = center.y + (sin(angle) * radius * 0.65f).toFloat()
         drawCircle(
-            color = BlushLight,
+            color = BlushLight.scaleAlpha(alphaScale),
             radius = radius * 0.52f,
             center = Offset(px, py),
         )
     }
     drawCircle(
-        color = CreamPaper,
+        color = CreamPaper.scaleAlpha(alphaScale),
         radius = radius * 0.35f,
         center = center,
     )

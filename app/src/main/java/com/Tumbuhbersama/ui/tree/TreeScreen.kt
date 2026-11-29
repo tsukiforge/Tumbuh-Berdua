@@ -8,7 +8,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -265,6 +267,7 @@ fun TreeScreen(
                             todayDate = state.todayDate,
                             daysTogether = state.daysTogether,
                             streakPulseKey = state.streakPulseKey,
+                            treeGrowthPulseKey = state.treeGrowthPulseKey,
                             isPressing = state.isPressing,
                             ambientSoundEnabled = state.ambientSoundEnabled,
                             ambientWeather = state.ambientWeather,
@@ -324,6 +327,7 @@ private fun TreeMainContent(
     todayDate: LocalDate,
     daysTogether: Long,
     streakPulseKey: Int,
+    treeGrowthPulseKey: Int,
     isPressing: Boolean,
     ambientSoundEnabled: Boolean,
     ambientWeather: AmbientWeather,
@@ -342,13 +346,19 @@ private fun TreeMainContent(
     val stage = TreeConfig.stageForExp(room.totalExp)
     val stageProgress by animateFloatAsState(
         targetValue = TreeConfig.progressToNextStage(room.totalExp),
-        animationSpec = tween(durationMillis = 700),
+        animationSpec = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
         label = "exp_progress",
+    )
+    val animatedExp by animateIntAsState(
+        targetValue = room.totalExp.toInt(),
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+        label = "exp_counter",
     )
     val todayStr = todayDate.toString()
     val me = room.memberOf(currentUserId)
     val partner = room.partnerOf(currentUserId)
     val alreadyPressedToday = me?.lastWakeDate == todayStr
+    val partnerAwakeToday = partner?.lastWakeDate == todayStr
     val inWakeWindow = TreeConfig.isWithinWakeWindow(currentTime)
     val canPressNow = !alreadyPressedToday && inWakeWindow && !isPressing
     val effectiveStreak = room.effectiveStreak(todayDate)
@@ -475,6 +485,10 @@ private fun TreeMainContent(
             stage = stage,
             currentTime = currentTime,
             ambientWeather = ambientWeather,
+            totalExp = room.totalExp,
+            meAwakeToday = alreadyPressedToday,
+            partnerAwakeToday = partnerAwakeToday,
+            growthPulseKey = treeGrowthPulseKey,
             onTreeTap = onTreeTap,
             modifier = Modifier
                 .width(216.dp)
@@ -518,9 +532,9 @@ private fun TreeMainContent(
             )
             Text(
                 text = if (stage.nextStageExp != null) {
-                    "EXP ${room.totalExp} / ${stage.nextStageExp} · ${stage.subtitle}"
+                    "EXP $animatedExp / ${stage.nextStageExp} · ${stage.subtitle}"
                 } else {
-                    "EXP ${room.totalExp} · ${stage.subtitle}"
+                    "EXP $animatedExp · ${stage.subtitle}"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
