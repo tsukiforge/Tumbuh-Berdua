@@ -1,5 +1,6 @@
 package com.Tumbuhbersama.ui.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
@@ -10,6 +11,7 @@ import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.notifications.ReminderScheduler
 import com.Tumbuhbersama.notifications.ReminderSlot
+import com.Tumbuhbersama.widget.WidgetRefreshScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +31,7 @@ data class SettingsUiState(
 )
 
 class SettingsViewModel(
+    private val appContext: Context,
     private val currentUserId: String,
     private val roomRepository: RoomRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -181,6 +184,7 @@ class SettingsViewModel(
             val result = roomRepository.deleteAccountData(knownRoomCode = code)
             if (result.isSuccess) {
                 ReminderSlot.entries.forEach { reminderScheduler.cancelSlot(it) }
+                WidgetRefreshScheduler.cancel(appContext)
                 ambientAudioEngine.releaseAll()
                 preferencesRepository.clearUserData(currentUserId)
             }

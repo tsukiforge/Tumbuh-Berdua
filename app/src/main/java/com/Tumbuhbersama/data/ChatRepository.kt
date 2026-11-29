@@ -73,6 +73,32 @@ class ChatRepository(
         )
     }
 
+    suspend fun getLatestMessage(roomCode: String): CoupleMessage? {
+        val normalized = roomCode.trim().uppercase()
+        if (!normalized.matches(RoomRepository.ROOM_CODE_REGEX) || auth.currentUser == null) {
+            return null
+        }
+        val collectionRef = messagesCollection(normalized)
+        return try {
+            collectionRef
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(1)
+                .get()
+                .await()
+                .documents
+                .firstOrNull()
+                ?.toObject(
+                    CoupleMessage::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, collectionRef.path)
+            null
+        }
+    }
+
     suspend fun sendMessage(
         roomCode: String,
         senderNickname: String,

@@ -8,6 +8,7 @@ import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderScheduler
+import com.Tumbuhbersama.widget.WidgetRefreshScheduler
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +86,7 @@ class TumbuhBerduaApp : Application() {
             }
         }
         container = AppContainer(this)
+        runCatching { WidgetRefreshScheduler.schedule(this) }
         runCatching {
             NotificationDispatcher.ensureNotificationChannel(this)
         }

@@ -1,5 +1,6 @@
 package com.Tumbuhbersama.ui.chat
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,8 +11,10 @@ import com.Tumbuhbersama.data.model.CoupleMessage
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.ui.tree.RoomUiState
 import com.Tumbuhbersama.ui.tree.roomUiStateFor
+import com.Tumbuhbersama.widget.writeWidgetMessageState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -46,6 +49,7 @@ data class ChatScreenState(
 }
 
 class ChatViewModel(
+    private val appContext: Context,
     private val roomCode: String,
     private val currentUserId: String,
     private val roomRepository: RoomRepository,
@@ -87,6 +91,11 @@ class ChatViewModel(
             is RoomUiState.Ready -> {
                 chatRepository.observeMessages(roomCode)
                     .map<List<CoupleMessage>, MessagesUiState> { list ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            runCatching {
+                                writeWidgetMessageState(appContext, list, currentUserId)
+                            }
+                        }
                         MessagesUiState.Ready(list)
                     }
                     .catch { error ->

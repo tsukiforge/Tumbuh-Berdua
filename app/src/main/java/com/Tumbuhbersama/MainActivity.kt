@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +50,8 @@ import com.Tumbuhbersama.ui.settings.SettingsViewModel
 import com.Tumbuhbersama.ui.theme.TumbuhBerduaTheme
 import com.Tumbuhbersama.ui.tree.TreeScreen
 import com.Tumbuhbersama.ui.tree.TreeViewModel
+import com.Tumbuhbersama.widget.WidgetRefreshScheduler
+import com.Tumbuhbersama.widget.refreshWidgetNow
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -71,6 +74,14 @@ object SettingsRoute
 object ProfileRoute
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        runCatching { WidgetRefreshScheduler.schedule(this) }
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            refreshWidgetNow(this@MainActivity)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -277,6 +288,7 @@ private fun AuthenticatedNavHost(
                     initializer {
                         val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
                         ChatViewModel(
+                            appContext = application.applicationContext,
                             roomCode = route.roomCode,
                             currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
@@ -304,6 +316,7 @@ private fun AuthenticatedNavHost(
                     initializer {
                         val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
                         SettingsViewModel(
+                            appContext = application.applicationContext,
                             currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
                             preferencesRepository = application.container.preferencesRepository,
