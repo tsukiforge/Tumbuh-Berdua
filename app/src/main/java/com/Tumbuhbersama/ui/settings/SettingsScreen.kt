@@ -1,6 +1,8 @@
 package com.Tumbuhbersama.ui.settings
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -39,8 +41,11 @@ import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forest
 import androidx.compose.material.icons.rounded.LocalCafe
@@ -68,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,12 +92,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.Tumbuhbersama.config.AmbientWeather
-import com.Tumbuhbersama.notifications.NotificationDispatcher
+import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
 import com.Tumbuhbersama.notifications.ReminderSlot
+import com.Tumbuhbersama.notifications.dndModeLabel
+import com.Tumbuhbersama.notifications.openAppNotificationSettings
+import com.Tumbuhbersama.notifications.openChatChannelNotificationSettings
+import com.Tumbuhbersama.notifications.shouldOpenAppNotificationSettings
 import com.Tumbuhbersama.ui.auth.deleteAccount
 import com.Tumbuhbersama.ui.auth.signOut
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -114,19 +130,33 @@ fun SettingsScreen(
     var nicknameDraft by rememberSaveable { mutableStateOf("") }
     var nickInitialized by rememberSaveable { mutableStateOf(false) }
     var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     val openExternalLink: (String) -> Unit = { url ->
         runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         }
     }
-    var hasNotifPermission by remember {
-        mutableStateOf(NotificationDispatcher.hasNotificationPermission(context))
-    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasNotifPermission = granted
+    ) { _ ->
+        viewModel.markNotificationPermissionAsked(context)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshDiagnostics(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshDiagnostics(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(state.nickname) {
@@ -213,12 +243,19 @@ fun SettingsScreen(
                     .widthIn(max = 560.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Notification Permission Banner (Android 13+)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                val diagnostics = state.diagnostics
+                val openAppSettingsForNotif = shouldOpenAppNotificationSettings(
+                    permissionState = diagnostics.permissionState,
+                    areNotificationsEnabled = diagnostics.appNotificationsEnabled,
+                )
+
+                // Notification Permission Banner (Android 13+ or OS notification switch disabled)
+                if (!diagnostics.isPermissionGranted || !diagnostics.appNotificationsEnabled) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                        modifier = Modifier.testTag("notif_permission_banner_card"),
                     ) {
                         Column(
                             modifier = Modifier
@@ -236,22 +273,43 @@ fun SettingsScreen(
                                     tint = MaterialTheme.colorScheme.secondary,
                                 )
                                 Text(
-                                    text = "Izin Notifikasi Belum Aktif",
+                                    text = if (openAppSettingsForNotif) {
+                                        "Notifikasi Diblokir di Pengaturan"
+                                    } else {
+                                        "Izin Notifikasi Belum Aktif"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                             }
                             Text(
-                                text = "Izinkan notifikasi agar pengingat pagi dapat menyapamu saat pasangan sudah bangun.",
+                                text = if (openAppSettingsForNotif) {
+                                    "Izin notifikasi ditolak permanen atau dimatikan dari sistem. Buka pengaturan notifikasi aplikasi untuk mengaktifkan pengingat pohon dan pesan pasangan."
+                                } else {
+                                    "Izinkan notifikasi agar pengingat pagi dan pesan baru dari pasangan dapat tampil tepat waktu."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Button(
                                 onClick = {
-                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    if (openAppSettingsForNotif) {
+                                        openAppNotificationSettings(context)
+                                    } else {
+                                        viewModel.markNotificationPermissionAsked(context)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
                                 },
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier.testTag("request_notif_permission_button"),
                             ) {
-                                Text("Izinkan Notifikasi")
+                                Text(
+                                    if (openAppSettingsForNotif) {
+                                        "Buka Pengaturan Notifikasi"
+                                    } else {
+                                        "Izinkan Notifikasi"
+                                    },
+                                )
                             }
                         }
                     }
@@ -308,11 +366,17 @@ fun SettingsScreen(
                                 Switch(
                                     checked = isEnabled,
                                     onCheckedChange = { checked ->
-                                        if (checked &&
-                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            !NotificationDispatcher.hasNotificationPermission(context)
-                                        ) {
-                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        if (checked && (!diagnostics.isPermissionGranted || !diagnostics.appNotificationsEnabled)) {
+                                            if (!openAppSettingsForNotif &&
+                                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                                            ) {
+                                                viewModel.markNotificationPermissionAsked(context)
+                                                permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                viewModel.reportStatus(
+                                                    "Aktifkan izin notifikasi di Pengaturan agar pengingat dapat tampil.",
+                                                )
+                                            }
                                         }
                                         viewModel.toggleReminder(slot, checked)
                                     },
@@ -325,6 +389,19 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                // Do Not Disturb Guidance Card for Chat Notifications
+                DndGuidanceCard(
+                    diagnostics = diagnostics,
+                    onOpenChatChannelSettings = { openChatChannelNotificationSettings(context) },
+                )
+
+                // Notification Diagnostics & Self-Test Card
+                NotificationDiagnosticsCard(
+                    diagnostics = diagnostics,
+                    onOpenBatterySettings = { openAppBatterySettings(context) },
+                    onSendTestNotifications = { viewModel.sendTestNotifications(context) },
+                )
 
                 // Ambient Weather & Sound Card
                 Surface(
@@ -499,12 +576,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                    data = Uri.fromParts("package", context.packageName, null)
-                                }
-                                runCatching { context.startActivity(intent) }
-                            },
+                            onClick = { openAppBatterySettings(context) },
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.testTag("open_battery_settings_button"),
                         ) {
@@ -694,6 +766,297 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+private fun openAppBatterySettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun formatDiagnosticsTimestamp(millis: Long): String {
+    if (millis <= 0L) return "Belum ada"
+    val formatter = SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("id-ID"))
+    return formatter.format(Date(millis))
+}
+
+@Composable
+private fun DndGuidanceCard(
+    diagnostics: NotificationDiagnosticsSnapshot,
+    onOpenChatChannelSettings: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.testTag("dnd_guidance_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DoNotDisturbOn,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                )
+                Text(
+                    text = "Notifikasi chat saat Jangan Ganggu",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            Text(
+                text = "Aplikasi tidak dapat memaksa melewati Jangan Ganggu secara otomatis (izin itu dikunci oleh Android). Agar pesan pasangan tetap masuk saat DND aktif, buka pengaturan saluran Pesan Pasangan, aktifkan \"Abaikan Jangan Ganggu\", dan izinkan percakapan di pengaturan Jangan Ganggu perangkat (catatan: hanya berlaku pada mode Prioritas).",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DiagnosticsStatusRow(
+                        label = "Mode Jangan Ganggu saat ini",
+                        detail = dndModeLabel(diagnostics.dndStatus),
+                        ok = diagnostics.isDndAllowingChat,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    DiagnosticsStatusRow(
+                        label = "Saluran Pesan Pasangan (canBypassDnd)",
+                        detail = if (diagnostics.chatChannelCanBypassDnd) {
+                            "Aktif · dapat menembus mode Prioritas"
+                        } else {
+                            "Belum aktif · ketuk tombol di bawah untuk mengizinkan"
+                        },
+                        ok = diagnostics.chatChannelCanBypassDnd,
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenChatChannelSettings,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_chat_channel_dnd_settings_button"),
+            ) {
+                Text("Buka Pengaturan Saluran Pesan Pasangan")
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationDiagnosticsCard(
+    diagnostics: NotificationDiagnosticsSnapshot,
+    onOpenBatterySettings: () -> Unit,
+    onSendTestNotifications: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.testTag("notif_diagnostics_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FactCheck,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Cek Notifikasi",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            Text(
+                text = "Ringkasan kesehatan saluran pengingat harian, pesan pasangan, baterai, dan jadwal pengingat berikutnya.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            DiagnosticsStatusRow(
+                label = "Izin notifikasi (POST_NOTIFICATIONS)",
+                detail = when {
+                    diagnostics.isPermissionGranted -> "Diizinkan"
+                    shouldOpenAppNotificationSettings(
+                        diagnostics.permissionState,
+                        diagnostics.appNotificationsEnabled,
+                    ) -> "Ditolak permanen · aktifkan lewat Pengaturan"
+                    else -> "Belum diizinkan"
+                },
+                ok = diagnostics.isPermissionGranted,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Notifikasi aplikasi (Sistem)",
+                detail = if (diagnostics.appNotificationsEnabled) "Aktif" else "Dimatikan di pengaturan sistem",
+                ok = diagnostics.appNotificationsEnabled,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Saluran Pengingat Pohon Harian",
+                detail = if (diagnostics.isReminderChannelEnabled) {
+                    "Aktif (Prioritas ${importanceLabel(diagnostics.reminderChannelImportance)})"
+                } else {
+                    "Dimatikan di pengaturan saluran"
+                },
+                ok = diagnostics.isReminderChannelEnabled,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Saluran Pesan Pasangan",
+                detail = if (diagnostics.isChatChannelEnabled) {
+                    "Aktif (Prioritas ${importanceLabel(diagnostics.chatChannelImportance)})"
+                } else {
+                    "Dimatikan di pengaturan saluran"
+                },
+                ok = diagnostics.isChatChannelEnabled,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Optimasi baterai",
+                detail = if (diagnostics.ignoringBatteryOptimizations) {
+                    "Bebas pembatasan (Unrestricted)"
+                } else {
+                    "Dioptimalkan sistem · pengingat bisa tertunda saat layar mati"
+                },
+                ok = diagnostics.ignoringBatteryOptimizations,
+            )
+            if (!diagnostics.ignoringBatteryOptimizations) {
+                OutlinedButton(
+                    onClick = onOpenBatterySettings,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("diagnostics_battery_settings_button"),
+                ) {
+                    Text("Atur Baterai ke Tanpa Pembatasan")
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Status Jangan Ganggu & Bypass Chat",
+                detail = "${dndModeLabel(diagnostics.dndStatus)} · Bypass chat ${
+                    if (diagnostics.chatChannelCanBypassDnd) "aktif" else "nonaktif"
+                }",
+                ok = diagnostics.isDndAllowingChat,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            val nextSlot = diagnostics.nextScheduledSlot
+            val nextAtMillis = diagnostics.nextScheduledAtMillis ?: 0L
+            DiagnosticsStatusRow(
+                label = "Jadwal pengingat berikutnya",
+                detail = if (nextSlot != null && nextAtMillis > 0L) {
+                    "${nextSlot.displayTime} (${nextSlot.title}) · ${formatDiagnosticsTimestamp(nextAtMillis)}"
+                } else {
+                    "Tidak ada slot pengingat aktif"
+                },
+                ok = nextSlot != null,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            DiagnosticsStatusRow(
+                label = "Eksekusi ReminderCheckWorker terakhir",
+                detail = if (diagnostics.lastWorkerRunAtMillis > 0L) {
+                    val decisionText = diagnostics.lastWorkerDecision.ifBlank { "selesai" }
+                    "${formatDiagnosticsTimestamp(diagnostics.lastWorkerRunAtMillis)} · $decisionText"
+                } else {
+                    "Belum pernah berjalan di sesi ini"
+                },
+                ok = diagnostics.lastWorkerRunAtMillis > 0L,
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Button(
+                onClick = onSendTestNotifications,
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("send_test_notifications_button"),
+            ) {
+                Text("Kirim notifikasi tes")
+            }
+        }
+    }
+}
+
+private fun importanceLabel(importance: Int): String = when (importance) {
+    NotificationManager.IMPORTANCE_HIGH, NotificationManager.IMPORTANCE_MAX -> "Tinggi"
+    NotificationManager.IMPORTANCE_DEFAULT -> "Sedang"
+    NotificationManager.IMPORTANCE_LOW -> "Rendah"
+    NotificationManager.IMPORTANCE_MIN -> "Minimal"
+    else -> "Nonaktif"
+}
+
+@Composable
+private fun DiagnosticsStatusRow(
+    label: String,
+    detail: String,
+    ok: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel,
+            contentDescription = if (ok) "Sesuai" else "Perlu perhatian",
+            tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(20.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

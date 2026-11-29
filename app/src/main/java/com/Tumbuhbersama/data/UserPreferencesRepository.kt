@@ -32,6 +32,9 @@ class UserPreferencesRepository(private val context: Context) {
         val ENABLED_REMINDERS = stringSetPreferencesKey("enabled_reminders")
         val AMBIENT_SOUND_ENABLED = booleanPreferencesKey("ambient_sound_enabled")
         val AMBIENT_WEATHER = stringPreferencesKey("ambient_weather")
+        val NOTIF_PERMISSION_ASKED = booleanPreferencesKey("notif_permission_asked")
+        val LAST_REMINDER_WORKER_AT = longPreferencesKey("last_reminder_worker_run_at")
+        val LAST_REMINDER_WORKER_DECISION = stringPreferencesKey("last_reminder_worker_decision")
 
         // Keys written by older builds that kept a single account-agnostic session.
         val LEGACY_ROOM_CODE = stringPreferencesKey("room_code")
@@ -48,6 +51,7 @@ class UserPreferencesRepository(private val context: Context) {
         fun bestStreak(uid: String) = longPreferencesKey("cached_best_streak_$uid")
         fun daysTogether(uid: String) = longPreferencesKey("cached_days_together_$uid")
         fun lastSeenStreak(uid: String) = longPreferencesKey("last_seen_streak_$uid")
+        fun lastChatNotifiedAt(uid: String) = longPreferencesKey("last_chat_notified_at_$uid")
     }
 
     fun roomCodeFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
@@ -90,9 +94,32 @@ class UserPreferencesRepository(private val context: Context) {
         AmbientWeather.fromId(prefs[Keys.AMBIENT_WEATHER])
     }
 
+    val notifPermissionAskedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.NOTIF_PERMISSION_ASKED] ?: false
+    }
+
+    val lastReminderWorkerRunFlow: Flow<Pair<Long, String>> = context.dataStore.data.map { prefs ->
+        val at = prefs[Keys.LAST_REMINDER_WORKER_AT] ?: 0L
+        val decision = prefs[Keys.LAST_REMINDER_WORKER_DECISION].orEmpty()
+        at to decision
+    }
+
+    fun lastChatNotifiedAtFlow(uid: String): Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[Keys.lastChatNotifiedAt(uid)] ?: 0L
+    }
+
     suspend fun getRoomCodeOnce(uid: String): String = roomCodeFlow(uid).first()
 
     suspend fun getNicknameOnce(uid: String): String = nicknameFlow(uid).first()
+
+    suspend fun getNotifPermissionAskedOnce(): Boolean = notifPermissionAskedFlow.first()
+
+    suspend fun getLastChatNotifiedAtOnce(uid: String): Long {
+        if (uid.isBlank()) return 0L
+        return lastChatNotifiedAtFlow(uid).first()
+    }
+
+    suspend fun getLastReminderWorkerRunOnce(): Pair<Long, String> = lastReminderWorkerRunFlow.first()
 
     suspend fun getEnabledReminderSlotsOnce(): Set<ReminderSlot> {
         val ids = enabledReminderIdsFlow.first()
@@ -206,6 +233,29 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setNotifPermissionAsked(asked: Boolean = true) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTIF_PERMISSION_ASKED] = asked
+        }
+    }
+
+    suspend fun saveLastChatNotifiedAt(uid: String, timestampMillis: Long) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.lastChatNotifiedAt(uid)] ?: 0L
+            if (timestampMillis > current) {
+                prefs[Keys.lastChatNotifiedAt(uid)] = timestampMillis
+            }
+        }
+    }
+
+    suspend fun saveLastReminderWorkerRun(timestampMillis: Long, decision: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LAST_REMINDER_WORKER_AT] = timestampMillis
+            prefs[Keys.LAST_REMINDER_WORKER_DECISION] = decision
+        }
+    }
+
     suspend fun setAmbientSoundEnabled(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[Keys.AMBIENT_SOUND_ENABLED] = enabled
@@ -229,6 +279,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.bestStreak(uid))
             prefs.remove(Keys.daysTogether(uid))
             prefs.remove(Keys.lastSeenStreak(uid))
+            prefs.remove(Keys.lastChatNotifiedAt(uid))
         }
     }
 }

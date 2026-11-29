@@ -15,6 +15,10 @@ import java.time.LocalTime
 
 const val PARTNER_AWAKE_REMINDER_MESSAGE = "Pasanganmu sudah bangun, giliranmu! 💕"
 
+const val REMINDER_DECISION_SHOWN = "tampil"
+const val REMINDER_DECISION_SKIPPED_AWAKE = "dilewati: sudah bangun"
+const val REMINDER_DECISION_SKIPPED_PERMISSION = "dilewati: izin"
+
 /**
  * Resolves the notification message for a reminder slot, or returns null when
  * the reminder should be skipped because the user already woke up today.
@@ -44,7 +48,11 @@ class ReminderCheckWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        if (!NotificationDispatcher.hasNotificationPermission(applicationContext)) {
+        val prefs = UserPreferencesRepository(applicationContext)
+        val nowMillis = System.currentTimeMillis()
+
+        if (!NotificationDispatcher.areNotificationsEnabled(applicationContext)) {
+            prefs.saveLastReminderWorkerRun(nowMillis, REMINDER_DECISION_SKIPPED_PERMISSION)
             return Result.success()
         }
         if (FirebaseApp.getApps(applicationContext).isEmpty()) {
@@ -52,7 +60,6 @@ class ReminderCheckWorker(
         }
 
         val slot = ReminderSlot.fromId(inputData.getString(KEY_SLOT_ID))
-        val prefs = UserPreferencesRepository(applicationContext)
         val enabledSlots = prefs.getEnabledReminderSlotsOnce()
         if (slot !in enabledSlots) {
             return Result.success()
@@ -74,7 +81,11 @@ class ReminderCheckWorker(
             slot = slot,
             room = room,
             uid = uid,
-        ) ?: return Result.success()
+        )
+        if (message == null) {
+            prefs.saveLastReminderWorkerRun(nowMillis, REMINDER_DECISION_SKIPPED_AWAKE)
+            return Result.success()
+        }
 
         NotificationDispatcher.showReminderNotification(
             context = applicationContext,
@@ -82,6 +93,7 @@ class ReminderCheckWorker(
             body = message,
             notificationId = slot.requestCode,
         )
+        prefs.saveLastReminderWorkerRun(nowMillis, REMINDER_DECISION_SHOWN)
         return Result.success()
     }
 

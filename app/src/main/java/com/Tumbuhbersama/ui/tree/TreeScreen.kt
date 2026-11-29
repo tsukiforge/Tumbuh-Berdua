@@ -78,14 +78,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.Tumbuhbersama.TumbuhBerduaApp
 import com.Tumbuhbersama.audio.RoomAmbiencePlayer
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.data.RoomRepository
+import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.data.model.ChatSummarySnapshot
 import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
-import com.Tumbuhbersama.notifications.NotificationDispatcher
+import com.Tumbuhbersama.notifications.NotificationPermissionState
+import com.Tumbuhbersama.notifications.computeNotificationPermissionState
 import com.Tumbuhbersama.ui.components.AnonymousUpgradeBanner
 import com.Tumbuhbersama.ui.components.BotanicalTreeWindow
 import com.Tumbuhbersama.ui.components.FallingPetalsOverlay
@@ -116,16 +119,29 @@ fun TreeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var journalDraft by rememberSaveable { mutableStateOf("") }
 
-    // Request Android 13+ notification permission gently once when entering the room
+    val prefsRepository = remember(context) {
+        (context.applicationContext as? TumbuhBerduaApp)?.container?.preferencesRepository
+            ?: UserPreferencesRepository(context.applicationContext)
+    }
+
+    // Request Android 13+ notification permission gently at most once when CanAsk,
+    // and track the persisted DataStore flag so permanent denial is respected.
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { /* Result handled gracefully by NotificationDispatcher */ }
+    ) {
+        scope.launch {
+            prefsRepository.setNotifPermissionAsked(true)
+        }
+    }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !NotificationDispatcher.hasNotificationPermission(context)
-        ) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val hasAskedBefore = prefsRepository.getNotifPermissionAskedOnce()
+            val permissionState = computeNotificationPermissionState(context, hasAskedBefore)
+            if (!hasAskedBefore && permissionState == NotificationPermissionState.CanAsk) {
+                prefsRepository.setNotifPermissionAsked(true)
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -146,6 +162,12 @@ fun TreeScreen(
             when (event) {
                 Lifecycle.Event.ON_STOP -> ambiencePlayer.pause()
                 Lifecycle.Event.ON_START -> ambiencePlayer.resume()
+                Lifecycle.Event.ON_RESUME -> {
+                    scope.launch {
+                        val hasAskedBefore = prefsRepository.getNotifPermissionAskedOnce()
+                        computeNotificationPermissionState(context, hasAskedBefore)
+                    }
+                }
                 else -> Unit
             }
         }

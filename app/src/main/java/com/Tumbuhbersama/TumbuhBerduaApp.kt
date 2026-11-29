@@ -6,6 +6,7 @@ import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.ChatNotificationCoordinator
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderScheduler
 import com.Tumbuhbersama.widget.WidgetRefreshScheduler
@@ -50,6 +51,15 @@ class AppContainer(application: Application) {
     val ambientAudioEngine: MorningAmbientAudioEngine by lazy {
         MorningAmbientAudioEngine()
     }
+    fun createChatNotificationCoordinator(scope: CoroutineScope): ChatNotificationCoordinator? {
+        val chatRepo = chatRepositoryOrNull ?: return null
+        return ChatNotificationCoordinator(
+            appContext = appContext,
+            preferencesRepository = preferencesRepository,
+            chatRepository = chatRepo,
+            scope = scope,
+        )
+    }
 }
 
 internal fun createFirestore(context: Context): FirebaseFirestore {
@@ -93,6 +103,7 @@ class TumbuhBerduaApp : Application() {
         if (!container.isFirebaseConfigured) {
             return
         }
+        container.createChatNotificationCoordinator(appScope)?.start()
         appScope.launch {
             runCatching {
                 val enabled = container.preferencesRepository.getEnabledReminderSlotsOnce()

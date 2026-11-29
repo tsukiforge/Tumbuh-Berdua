@@ -11,7 +11,7 @@ import kotlinx.coroutines.launch
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") {
+        if (action !in SUPPORTED_ACTIONS) {
             return
         }
 
@@ -19,13 +19,29 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                NotificationDispatcher.ensureNotificationChannel(appContext)
-                val prefs = UserPreferencesRepository(appContext)
-                val enabledSlots = prefs.getEnabledReminderSlotsOnce()
-                ReminderScheduler(appContext).syncEnabledSlots(enabledSlots)
+                syncSavedReminders(appContext)
             } finally {
                 pendingResult.finish()
             }
+        }
+    }
+
+    companion object {
+        private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+
+        private val SUPPORTED_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            ACTION_QUICKBOOT_POWERON,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+        )
+
+        suspend fun syncSavedReminders(appContext: Context) {
+            NotificationDispatcher.ensureNotificationChannel(appContext)
+            val prefs = UserPreferencesRepository(appContext)
+            val enabledSlots = prefs.getEnabledReminderSlotsOnce()
+            ReminderScheduler(appContext).syncEnabledSlots(enabledSlots)
         }
     }
 }

@@ -9,6 +9,7 @@ import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.model.ChatConstants
 import com.Tumbuhbersama.data.model.CoupleMessage
 import com.Tumbuhbersama.data.model.Room
+import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.ui.tree.RoomUiState
 import com.Tumbuhbersama.ui.tree.roomUiStateFor
 import com.Tumbuhbersama.widget.writeWidgetMessageState
@@ -162,6 +163,12 @@ class ChatViewModel(
                 if (!visible || roomUi !is RoomUiState.Ready || messagesUi !is MessagesUiState.Ready) {
                     return@collect
                 }
+                ChatNotificationManager.markChatSeenUpTo(
+                    context = appContext,
+                    currentUid = currentUserId,
+                    roomCode = roomCode,
+                    messagesAscending = messagesUi.messages,
+                )
                 val unreadIds = messagesUi.messages
                     .asSequence()
                     .filter { it.id.isNotBlank() && it.isUnreadFor(currentUserId) && it.id !in inFlightReadIds }
@@ -180,6 +187,10 @@ class ChatViewModel(
 
     fun onChatVisibilityChanged(visible: Boolean) {
         _isChatVisible.value = visible
+        ChatVisibilityTracker.setChatVisible(visible, roomCode)
+        if (visible) {
+            ChatNotificationManager.cancelChatNotification(appContext, roomCode)
+        }
     }
 
     fun sendMessage(rawText: String, onSuccessClear: () -> Unit) {
@@ -246,6 +257,13 @@ class ChatViewModel(
 
     fun dismissBanner() {
         _bannerMessage.value = null
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (ChatVisibilityTracker.visibleRoomCode.value == roomCode.trim().uppercase()) {
+            ChatVisibilityTracker.setChatVisible(false, null)
+        }
     }
 
     private companion object {

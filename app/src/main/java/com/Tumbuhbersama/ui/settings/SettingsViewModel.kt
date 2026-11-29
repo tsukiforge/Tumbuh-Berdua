@@ -9,9 +9,13 @@ import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
+import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderScheduler
 import com.Tumbuhbersama.notifications.ReminderSlot
+import com.Tumbuhbersama.notifications.collectNotificationDiagnostics
 import com.Tumbuhbersama.widget.WidgetRefreshScheduler
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +32,7 @@ data class SettingsUiState(
     val isBusy: Boolean = false,
     val isDeletingAccount: Boolean = false,
     val statusMessage: String? = null,
+    val diagnostics: NotificationDiagnosticsSnapshot = NotificationDiagnosticsSnapshot(),
 )
 
 class SettingsViewModel(
@@ -41,6 +46,9 @@ class SettingsViewModel(
 
     private val _isBusy = MutableStateFlow(false)
     private val _statusMessage = MutableStateFlow<String?>(null)
+    private val _isDeletingAccount = MutableStateFlow(false)
+    private val _diagnosticsRefreshTick = MutableStateFlow(0)
+    private var uiContextRef: WeakReference<Context> = WeakReference(appContext)
 
     private val prefsFlow = combine(
         preferencesRepository.roomCodeFlow(currentUserId),
@@ -52,14 +60,30 @@ class SettingsViewModel(
         SettingsPrefsSnapshot(roomCode, nickname, enabledIds, ambientEnabled, ambientWeather)
     }
 
-    private val _isDeletingAccount = MutableStateFlow(false)
+    private val diagnosticsFlow = combine(
+        preferencesRepository.notifPermissionAskedFlow,
+        preferencesRepository.lastReminderWorkerRunFlow,
+        preferencesRepository.enabledReminderIdsFlow,
+        _diagnosticsRefreshTick,
+    ) { hasAskedPermission, lastWorkerRun, enabledIds, _ ->
+        val enabledSlots = ReminderSlot.entries.filter { it.id in enabledIds }.toSet()
+        val effectiveContext = uiContextRef.get() ?: appContext
+        collectNotificationDiagnostics(
+            context = effectiveContext,
+            hasAskedPermission = hasAskedPermission,
+            enabledSlots = enabledSlots,
+            lastWorkerRunAtMillis = lastWorkerRun.first,
+            lastWorkerDecision = lastWorkerRun.second,
+        )
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         prefsFlow,
         _isBusy,
         _isDeletingAccount,
         _statusMessage,
-    ) { prefs, busy, deleting, status ->
+        diagnosticsFlow,
+    ) { prefs, busy, deleting, status, diagnostics ->
         SettingsUiState(
             roomCode = prefs.roomCode,
             nickname = prefs.nickname,
@@ -69,12 +93,37 @@ class SettingsViewModel(
             isBusy = busy,
             isDeletingAccount = deleting,
             statusMessage = status,
+            diagnostics = diagnostics,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
         initialValue = SettingsUiState(),
     )
+
+    fun refreshDiagnostics(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        _diagnosticsRefreshTick.value += 1
+    }
+
+    fun markNotificationPermissionAsked(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        viewModelScope.launch {
+            preferencesRepository.setNotifPermissionAsked(true)
+            _diagnosticsRefreshTick.value += 1
+        }
+    }
+
+    fun sendTestNotifications(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        val sent = NotificationDispatcher.sendTestNotifications(appContext)
+        _statusMessage.value = if (sent) {
+            "2 notifikasi tes dikirim! Periksa panel notifikasimu."
+        } else {
+            "Izin notifikasi belum aktif — aktifkan dulu agar tes bisa tampil."
+        }
+        _diagnosticsRefreshTick.value += 1
+    }
 
     fun toggleAmbientSound(enabled: Boolean) {
         viewModelScope.launch {

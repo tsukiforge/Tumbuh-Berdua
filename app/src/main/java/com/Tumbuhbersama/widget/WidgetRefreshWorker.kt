@@ -10,6 +10,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.ChatNotificationManager
+import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
@@ -20,7 +22,10 @@ private const val WIDGET_REFRESH_WORK_NAME = "widget_message_refresh"
 
 object WidgetRefreshScheduler {
     fun schedule(context: Context) {
-        val request = PeriodicWorkRequestBuilder<WidgetRefreshWorker>(30, TimeUnit.MINUTES)
+        // Without FCM push delivery, background message polling relies on WorkManager's
+        // minimum 15-minute interval, so delivery while the app is fully closed is delayed
+        // (about 15 minutes or more).
+        val request = PeriodicWorkRequestBuilder<WidgetRefreshWorker>(15, TimeUnit.MINUTES)
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -29,7 +34,7 @@ object WidgetRefreshScheduler {
             .build()
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
             WIDGET_REFRESH_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             request,
         )
     }
@@ -59,15 +64,22 @@ suspend fun refreshWidgetNow(context: Context) {
             writeWidgetMessageState(context, emptyList(), uid)
             return
         }
-        val recentMessages = ChatRepository(context).getRecentMessages(roomCode)
+        val recentMessagesDesc = ChatRepository(context).getRecentMessages(roomCode)
         writeWidgetMessageState(
             context = context,
-            messages = recentMessages,
+            messages = recentMessagesDesc,
             currentUid = uid,
+        )
+        ChatNotificationManager.notifyIfNeeded(
+            context = context,
+            roomCode = roomCode,
+            currentUid = uid,
+            messagesAscending = recentMessagesDesc.asReversed(),
+            chatVisible = ChatVisibilityTracker.isChatVisible.value,
         )
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        // Widget refresh is best-effort and must never make WorkManager retry forever.
+        // Widget & background chat notification refresh are best-effort and must not retry forever.
     }
 }

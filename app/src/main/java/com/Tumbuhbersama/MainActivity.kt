@@ -1,5 +1,6 @@
 package com.Tumbuhbersama
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,8 +29,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -37,9 +41,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.ui.auth.AuthScreen
 import com.Tumbuhbersama.ui.chat.ChatScreen
 import com.Tumbuhbersama.ui.chat.ChatViewModel
+import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
+import com.Tumbuhbersama.ui.components.BannerState
+import com.Tumbuhbersama.ui.components.InAppMessageBanner
 import com.Tumbuhbersama.ui.home.HomeScreen
 import com.Tumbuhbersama.ui.home.HomeViewModel
 import com.Tumbuhbersama.ui.preview.GuestPreviewScreen
@@ -56,6 +64,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -75,6 +84,8 @@ object SettingsRoute
 object ProfileRoute
 
 class MainActivity : ComponentActivity() {
+    private var pendingChatRoomCode by mutableStateOf<String?>(null)
+
     override fun onResume() {
         super.onResume()
         runCatching { WidgetRefreshScheduler.schedule(this) }
@@ -83,19 +94,65 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractChatRoomCode(intent)?.let { code ->
+            pendingChatRoomCode = code
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) {
+            pendingChatRoomCode = extractChatRoomCode(intent)
+        }
         setContent {
             TumbuhBerduaTheme {
-                TumbuhBerduaRoot()
+                var bannerState by remember { mutableStateOf(BannerState()) }
+                var openChatHandler by remember { mutableStateOf<((String) -> Unit)?>(null) }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    TumbuhBerduaRoot(
+                        pendingChatRoomCode = pendingChatRoomCode,
+                        onConsumePendingChatRoom = { pendingChatRoomCode = null },
+                        onUpdateBannerState = { transform -> bannerState = transform(bannerState) },
+                        onRegisterOpenChat = { handler -> openChatHandler = handler },
+                    )
+                    InAppMessageBanner(
+                        state = bannerState,
+                        onDismiss = { bannerState = bannerState.dismiss() },
+                        onAutoDismiss = { messageId ->
+                            bannerState = bannerState.onAutoDismiss(messageId)
+                        },
+                        onTap = { message ->
+                            bannerState = bannerState.dismiss()
+                            openChatHandler?.invoke(message.roomCode)
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
             }
         }
+    }
+
+    private fun extractChatRoomCode(intent: Intent?): String? {
+        if (intent == null) return null
+        return intent.getStringExtra(ChatNotificationManager.EXTRA_OPEN_CHAT_ROOM_CODE)
+            ?.trim()
+            ?.uppercase()
+            ?.takeIf { it.isNotBlank() }
     }
 }
 
 @Composable
-fun TumbuhBerduaRoot() {
+fun TumbuhBerduaRoot(
+    pendingChatRoomCode: String? = null,
+    onConsumePendingChatRoom: () -> Unit = {},
+    onUpdateBannerState: ((BannerState) -> BannerState) -> Unit = {},
+    onRegisterOpenChat: (((String) -> Unit)?) -> Unit = {},
+) {
     val context = LocalContext.current
     val isFirebaseReady = remember(context) {
         FirebaseApp.getApps(context).isNotEmpty()
@@ -134,6 +191,10 @@ fun TumbuhBerduaRoot() {
 
     val user = currentUser
     if (user == null) {
+        LaunchedEffect(Unit) {
+            onUpdateBannerState { it.reset() }
+            onRegisterOpenChat(null)
+        }
         if (showGuestPreview) {
             GuestPreviewScreen(
                 onBackToAuth = { showGuestPreview = false },
@@ -155,6 +216,10 @@ fun TumbuhBerduaRoot() {
         key(user.uid) {
             AuthenticatedNavHost(
                 currentUserId = user.uid,
+                pendingChatRoomCode = pendingChatRoomCode,
+                onConsumePendingChatRoom = onConsumePendingChatRoom,
+                onUpdateBannerState = onUpdateBannerState,
+                onRegisterOpenChat = onRegisterOpenChat,
                 onSignedOut = { currentUser = Firebase.auth.currentUser },
             )
         }
@@ -189,6 +254,10 @@ private fun FirebaseNotConfiguredScreen() {
 @Composable
 private fun AuthenticatedNavHost(
     currentUserId: String,
+    pendingChatRoomCode: String?,
+    onConsumePendingChatRoom: () -> Unit,
+    onUpdateBannerState: ((BannerState) -> BannerState) -> Unit,
+    onRegisterOpenChat: (((String) -> Unit)?) -> Unit,
     onSignedOut: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -203,6 +272,42 @@ private fun AuthenticatedNavHost(
     val savedRoomCode by app.container.preferencesRepository.roomCodeFlow(currentUserId)
         .collectAsStateWithLifecycle(initialValue = null)
 
+    val isChatVisible by ChatVisibilityTracker.isChatVisible.collectAsStateWithLifecycle()
+    LaunchedEffect(isChatVisible) {
+        if (isChatVisible) {
+            onUpdateBannerState { it.dismiss() }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(currentUserId, savedRoomCode, lifecycleOwner) {
+        onUpdateBannerState { it.reset() }
+        val roomCode = savedRoomCode
+        if (roomCode.isNullOrBlank()) return@LaunchedEffect
+
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var seededThisForeground = false
+            app.container.chatRepository
+                .observeMessages(roomCode)
+                .catch { /* Foreground banner is best-effort; Tree/Chat handle error UI. */ }
+                .collect { messages ->
+                    if (!seededThisForeground) {
+                        seededThisForeground = true
+                        onUpdateBannerState { it.seedKnownMessages(messages) }
+                    } else {
+                        val chatVisibleNow = ChatVisibilityTracker.isChatVisible.value
+                        onUpdateBannerState { state ->
+                            state.onMessagesReceived(
+                                messages = messages,
+                                currentUserId = currentUserId,
+                                isChatVisible = chatVisibleNow,
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
     val initialRoomCode = savedRoomCode
     if (initialRoomCode == null) {
         Box(
@@ -215,8 +320,33 @@ private fun AuthenticatedNavHost(
     }
 
     val navController = rememberNavController()
+    DisposableEffect(navController, currentUserId, savedRoomCode) {
+        val openChat: (String) -> Unit = { messageRoomCode ->
+            val targetRoomCode = messageRoomCode.ifBlank { savedRoomCode.orEmpty() }.trim().uppercase()
+            if (targetRoomCode.isNotBlank()) {
+                navController.navigate(ChatRoute(targetRoomCode)) {
+                    launchSingleTop = true
+                }
+            }
+        }
+        onRegisterOpenChat(openChat)
+        onDispose {
+            onRegisterOpenChat(null)
+        }
+    }
+
     val startDestination: Any = remember(currentUserId) {
         if (initialRoomCode.isNotBlank()) TreeRoute(initialRoomCode) else HomeRoute
+    }
+
+    LaunchedEffect(pendingChatRoomCode, initialRoomCode) {
+        val requestedCode = pendingChatRoomCode?.trim()?.uppercase()
+        if (!requestedCode.isNullOrBlank()) {
+            navController.navigate(ChatRoute(requestedCode)) {
+                launchSingleTop = true
+            }
+            onConsumePendingChatRoom()
+        }
     }
 
     NavHost(

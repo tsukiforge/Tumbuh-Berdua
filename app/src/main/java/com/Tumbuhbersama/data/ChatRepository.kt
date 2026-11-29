@@ -14,18 +14,32 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 
 class ChatRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
     constructor(context: Context) : this(createFirestore(context))
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sharedMessageFlows = ConcurrentHashMap<String, Flow<SharedMessagesEvent>>()
+
+    private sealed interface SharedMessagesEvent {
+        data class Data(val messages: List<CoupleMessage>) : SharedMessagesEvent
+        data class Failure(val error: Throwable) : SharedMessagesEvent
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -42,10 +56,76 @@ class ChatRepository(
         val normalized = roomCode.trim().uppercase()
         require(normalized.matches(RoomRepository.ROOM_CODE_REGEX)) { "Kode ruangan tidak valid." }
 
-        val collectionRef = messagesCollection(normalized)
+        val key = "$uid:$normalized"
+        val sharedFlow = synchronized(sharedMessageFlows) {
+            sharedMessageFlows[key] ?: createSharedMessagesFlow(uid, normalized, key).also {
+                sharedMessageFlows[key] = it
+            }
+        }
+
+        emitAll(
+            sharedFlow.map { event ->
+                when (event) {
+                    is SharedMessagesEvent.Data -> event.messages
+                    is SharedMessagesEvent.Failure -> throw event.error
+                }
+            }
+        )
+    }
+
+    private fun createSharedMessagesFlow(
+        uid: String,
+        normalizedRoomCode: String,
+        key: String,
+    ): Flow<SharedMessagesEvent> {
+        val collectionRef = messagesCollection(normalizedRoomCode)
         val query = collectionRef
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(ChatConstants.HISTORY_LIMIT)
+
+        return query.snapshots()
+            .map<_, SharedMessagesEvent> { snapshot ->
+                val messages = snapshot.documents
+                    .mapNotNull { doc ->
+                        doc.toObject(
+                            CoupleMessage::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                    }
+                    .asReversed()
+                SharedMessagesEvent.Data(messages)
+            }
+            .catch { error ->
+                sharedMessageFlows.remove(key)
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val exceptionToLog = firestoreError ?: (error as? Exception)
+                if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    handleFirestoreError(exceptionToLog, OperationType.LIST, collectionRef.path)
+                }
+                emit(SharedMessagesEvent.Failure(error))
+            }
+            .shareIn(
+                scope = repoScope,
+                started = SharingStarted.WhileSubscribed(
+                    stopTimeoutMillis = SHARED_STOP_TIMEOUT_MILLIS,
+                    replayExpirationMillis = 0L,
+                ),
+                replay = 1,
+            )
+    }
+
+    fun observeRecentMessages(roomCode: String, limit: Long = 20L): Flow<List<CoupleMessage>> = flow {
+        val uid = requireUserId()
+        val normalized = roomCode.trim().uppercase()
+        require(normalized.matches(RoomRepository.ROOM_CODE_REGEX)) { "Kode ruangan tidak valid." }
+
+        val collectionRef = messagesCollection(normalized)
+        val query = collectionRef
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(limit)
 
         emitAll(
             query.snapshots()
@@ -274,5 +354,6 @@ class ChatRepository(
 
     private companion object {
         const val MAX_BATCH_SIZE = 400
+        const val SHARED_STOP_TIMEOUT_MILLIS = 5_000L
     }
 }
