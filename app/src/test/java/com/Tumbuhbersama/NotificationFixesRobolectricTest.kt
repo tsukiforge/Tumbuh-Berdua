@@ -21,6 +21,7 @@ import com.Tumbuhbersama.notifications.ChatReplyReceiver
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
 import com.Tumbuhbersama.ui.settings.SettingsViewModel
+import com.Tumbuhbersama.widget.refreshWidgetNow
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -103,6 +104,42 @@ class NotificationFixesRobolectricTest {
                 appInForeground = false,
             )
             assertNull(notificationManager.activeNotifications.firstOrNull { it.id == expectedId })
+        }
+
+    @Test
+    fun refreshWidgetNow_whenAppInForeground_doesNotPostNotificationButAdvancesLastNotifiedAt() =
+        runBlocking {
+            val uid = "user_widget_fg_test"
+            val roomCode = "K7M9P2"
+            val msg = CoupleMessage(
+                id = "msg_widget_fg",
+                roomCode = roomCode,
+                senderUid = "partner_1",
+                senderNickname = "Rani",
+                text = "Bangun yuk!",
+                createdAt = Timestamp(1_700_000_800L, 0),
+            )
+            val owner = object : LifecycleOwner {
+                val registry = LifecycleRegistry(this)
+                override val lifecycle: Lifecycle get() = registry
+            }
+            AppForegroundTracker.onStart(owner)
+            try {
+                refreshWidgetNow(
+                    context = app,
+                    uidProvider = { uid },
+                    roomCodeProvider = { roomCode },
+                    recentMessagesDescProvider = { listOf(msg) },
+                    widgetStateWriter = { _, _, _ -> },
+                )
+
+                val expectedId = ChatNotificationManager.chatNotificationId(roomCode)
+                assertNull(notificationManager.activeNotifications.firstOrNull { it.id == expectedId })
+                val savedCursor = UserPreferencesRepository(app).getLastChatNotifiedAtOnce(uid)
+                assertEquals(1_700_000_800_000L, savedCursor)
+            } finally {
+                AppForegroundTracker.onStop(owner)
+            }
         }
 
     @Test

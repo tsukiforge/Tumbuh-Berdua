@@ -10,6 +10,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.data.model.CoupleMessage
+import com.Tumbuhbersama.notifications.AppForegroundTracker
 import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
 import com.google.firebase.Firebase
@@ -55,27 +57,37 @@ class WidgetRefreshWorker(
     }
 }
 
-suspend fun refreshWidgetNow(context: Context) {
+suspend fun refreshWidgetNow(
+    context: Context,
+    uidProvider: () -> String? = {
+        if (FirebaseApp.getApps(context).isEmpty()) null else Firebase.auth.currentUser?.uid
+    },
+    roomCodeProvider: suspend (String) -> String = { uid ->
+        UserPreferencesRepository(context).getRoomCodeOnce(uid)
+    },
+    recentMessagesDescProvider: suspend (String) -> List<CoupleMessage> = { roomCode ->
+        ChatRepository(context).getRecentMessages(roomCode)
+    },
+    widgetStateWriter: suspend (Context, List<CoupleMessage>, String) -> Unit = { ctx, msgs, uid ->
+        writeWidgetMessageState(ctx, msgs, uid)
+    },
+) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) return
-        val uid = Firebase.auth.currentUser?.uid ?: return
-        val roomCode = UserPreferencesRepository(context).getRoomCodeOnce(uid)
+        val uid = uidProvider() ?: return
+        val roomCode = roomCodeProvider(uid)
         if (roomCode.isBlank()) {
-            writeWidgetMessageState(context, emptyList(), uid)
+            widgetStateWriter(context, emptyList(), uid)
             return
         }
-        val recentMessagesDesc = ChatRepository(context).getRecentMessages(roomCode)
-        writeWidgetMessageState(
-            context = context,
-            messages = recentMessagesDesc,
-            currentUid = uid,
-        )
+        val recentMessagesDesc = recentMessagesDescProvider(roomCode)
+        widgetStateWriter(context, recentMessagesDesc, uid)
         ChatNotificationManager.notifyIfNeeded(
             context = context,
             roomCode = roomCode,
             currentUid = uid,
             messagesAscending = recentMessagesDesc.asReversed(),
             chatVisible = ChatVisibilityTracker.isChatVisible.value,
+            appInForeground = AppForegroundTracker.isForeground.value,
         )
     } catch (e: CancellationException) {
         throw e
