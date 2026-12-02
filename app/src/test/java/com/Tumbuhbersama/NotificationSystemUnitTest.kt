@@ -3,11 +3,13 @@ package com.Tumbuhbersama
 import android.app.NotificationManager
 import android.os.Build
 import com.Tumbuhbersama.data.model.CoupleMessage
+import com.Tumbuhbersama.notifications.ChatNotificationDecision
 import com.Tumbuhbersama.notifications.DndModeStatus
 import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
 import com.Tumbuhbersama.notifications.NotificationPermissionState
 import com.Tumbuhbersama.notifications.ReminderSlot
 import com.Tumbuhbersama.notifications.computeNextScheduledReminder
+import com.Tumbuhbersama.notifications.evaluateChatNotificationDecision
 import com.Tumbuhbersama.notifications.mapInterruptionFilter
 import com.Tumbuhbersama.notifications.resolveNotificationPermissionState
 import com.Tumbuhbersama.notifications.shouldNotify
@@ -111,6 +113,76 @@ class NotificationSystemUnitTest {
                 currentUid = "me",
                 lastNotifiedAt = 1_000L,
                 chatVisible = false,
+                notificationsEnabled = false,
+            ),
+        )
+    }
+
+    @Test
+    fun evaluateChatNotificationDecision_suppressesSystemNotifInForegroundWhileAdvancingCursor() {
+        val unreadPartnerMsg = message(epochSeconds = 2_000L)
+
+        // App in foreground, chat hidden -> do not post system notification, advance cursor
+        assertEquals(
+            ChatNotificationDecision.ADVANCE_CURSOR_SUPPRESS_FOREGROUND,
+            evaluateChatNotificationDecision(
+                messagesAscending = listOf(unreadPartnerMsg),
+                currentUid = "me",
+                lastNotifiedAt = 1_000L,
+                chatVisible = false,
+                appInForeground = true,
+                notificationsEnabled = true,
+            ),
+        )
+
+        // App in background, chat hidden, enabled -> post system notification
+        assertEquals(
+            ChatNotificationDecision.POST_NOTIFICATION,
+            evaluateChatNotificationDecision(
+                messagesAscending = listOf(unreadPartnerMsg),
+                currentUid = "me",
+                lastNotifiedAt = 1_000L,
+                chatVisible = false,
+                appInForeground = false,
+                notificationsEnabled = true,
+            ),
+        )
+
+        // Chat visible -> mark seen only
+        assertEquals(
+            ChatNotificationDecision.MARK_SEEN_ONLY,
+            evaluateChatNotificationDecision(
+                messagesAscending = listOf(unreadPartnerMsg),
+                currentUid = "me",
+                lastNotifiedAt = 1_000L,
+                chatVisible = true,
+                appInForeground = true,
+                notificationsEnabled = true,
+            ),
+        )
+
+        // Background worker after cursor already advanced -> skip
+        assertEquals(
+            ChatNotificationDecision.SKIP,
+            evaluateChatNotificationDecision(
+                messagesAscending = listOf(unreadPartnerMsg),
+                currentUid = "me",
+                lastNotifiedAt = 2_000_000L,
+                chatVisible = false,
+                appInForeground = false,
+                notificationsEnabled = true,
+            ),
+        )
+
+        // Background & notifications disabled -> skip
+        assertEquals(
+            ChatNotificationDecision.SKIP,
+            evaluateChatNotificationDecision(
+                messagesAscending = listOf(unreadPartnerMsg),
+                currentUid = "me",
+                lastNotifiedAt = 1_000L,
+                chatVisible = false,
+                appInForeground = false,
                 notificationsEnabled = false,
             ),
         )

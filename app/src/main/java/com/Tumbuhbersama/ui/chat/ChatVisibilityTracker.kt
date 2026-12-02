@@ -20,4 +20,8 @@ object ChatVisibilityTracker {
         _isChatVisible.value = visible
         _visibleRoomCode.value = if (visible) roomCode?.trim()?.uppercase() else null
     }
+
+    fun reset() {
+        setChatVisible(visible = false, roomCode = null)
+    }
 }

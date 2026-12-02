@@ -41,6 +41,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.ui.auth.AuthScreen
 import com.Tumbuhbersama.ui.chat.ChatScreen
@@ -137,12 +138,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun extractChatRoomCode(intent: Intent?): String? {
-        if (intent == null) return null
-        return intent.getStringExtra(ChatNotificationManager.EXTRA_OPEN_CHAT_ROOM_CODE)
+    internal fun extractChatRoomCode(intent: Intent?): String? {
+        val candidate = intent
+            ?.getStringExtra(ChatNotificationManager.EXTRA_OPEN_CHAT_ROOM_CODE)
             ?.trim()
             ?.uppercase()
-            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        return candidate.takeIf { it.matches(RoomRepository.ROOM_CODE_REGEX) }
     }
 }
 
@@ -287,7 +289,7 @@ private fun AuthenticatedNavHost(
 
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var seededThisForeground = false
-            app.container.chatRepository
+            app.container.chatMessagesHub
                 .observeMessages(roomCode)
                 .catch { /* Foreground banner is best-effort; Tree/Chat handle error UI. */ }
                 .collect { messages ->
@@ -393,6 +395,7 @@ private fun AuthenticatedNavHost(
                             chatRepository = application.container.chatRepository,
                             preferencesRepository = application.container.preferencesRepository,
                             ambientAudioEngine = application.container.ambientAudioEngine,
+                            chatMessagesHub = application.container.chatMessagesHub,
                         )
                     }
                 },
@@ -424,6 +427,7 @@ private fun AuthenticatedNavHost(
                             currentUserId = currentUserId,
                             roomRepository = application.container.roomRepository,
                             chatRepository = application.container.chatRepository,
+                            chatMessagesHub = application.container.chatMessagesHub,
                         )
                     }
                 },

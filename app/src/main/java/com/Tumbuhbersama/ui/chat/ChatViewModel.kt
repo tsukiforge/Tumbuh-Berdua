@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.model.ChatConstants
@@ -55,6 +56,7 @@ class ChatViewModel(
     private val currentUserId: String,
     private val roomRepository: RoomRepository,
     private val chatRepository: ChatRepository,
+    private val chatMessagesHub: ChatMessagesHub = ChatMessagesHub(chatRepository),
 ) : ViewModel() {
 
     private val _retryTrigger = MutableStateFlow(0)
@@ -90,7 +92,7 @@ class ChatViewModel(
     }.flatMapLatest { (roomUi, _) ->
         when (roomUi) {
             is RoomUiState.Ready -> {
-                chatRepository.observeMessages(roomCode)
+                chatMessagesHub.observeMessages(roomCode)
                     .map<List<CoupleMessage>, MessagesUiState> { list ->
                         viewModelScope.launch(Dispatchers.IO) {
                             try {

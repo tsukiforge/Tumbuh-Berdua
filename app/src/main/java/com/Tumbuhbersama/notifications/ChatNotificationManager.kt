@@ -1,5 +1,6 @@
 package com.Tumbuhbersama.notifications
 
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -39,6 +40,42 @@ fun shouldNotify(
     return message.createdAtMillis() > lastNotifiedAt
 }
 
+internal enum class ChatNotificationDecision {
+    SKIP,
+    MARK_SEEN_ONLY,
+    ADVANCE_CURSOR_SUPPRESS_FOREGROUND,
+    POST_NOTIFICATION,
+}
+
+internal fun evaluateChatNotificationDecision(
+    messagesAscending: List<CoupleMessage>,
+    currentUid: String,
+    lastNotifiedAt: Long,
+    chatVisible: Boolean,
+    appInForeground: Boolean,
+    notificationsEnabled: Boolean,
+): ChatNotificationDecision {
+    if (currentUid.isBlank()) return ChatNotificationDecision.SKIP
+    if (chatVisible) return ChatNotificationDecision.MARK_SEEN_ONLY
+
+    val hasQualifyingMessage = messagesAscending.any { msg ->
+        shouldNotify(
+            message = msg,
+            currentUid = currentUid,
+            lastNotifiedAt = lastNotifiedAt,
+            chatVisible = false,
+            notificationsEnabled = true,
+        ) && (lastNotifiedAt > 0L || msg.isUnreadFor(currentUid))
+    }
+    if (!hasQualifyingMessage) return ChatNotificationDecision.SKIP
+
+    return when {
+        appInForeground -> ChatNotificationDecision.ADVANCE_CURSOR_SUPPRESS_FOREGROUND
+        notificationsEnabled -> ChatNotificationDecision.POST_NOTIFICATION
+        else -> ChatNotificationDecision.SKIP
+    }
+}
+
 object ChatNotificationManager {
 
     const val ACTION_OPEN_CHAT = "com.Tumbuhbersama.notifications.ACTION_OPEN_CHAT"
@@ -47,6 +84,7 @@ object ChatNotificationManager {
     const val EXTRA_PARTNER_NAME = "extra_partner_name"
     const val EXTRA_PARTNER_UID = "extra_partner_uid"
     const val KEY_TEXT_REPLY = "key_text_reply"
+    const val INLINE_REPLY_FAILED_TEXT = "Gagal terkirim, buka app untuk mencoba lagi"
 
     private const val MAX_DISPLAYED_PARTNER_MESSAGES = 5
     private const val CHAT_NOTIFICATION_BASE_ID = 3000
@@ -62,6 +100,15 @@ object ChatNotificationManager {
         if (roomCode.isBlank()) return
         NotificationManagerCompat.from(context.applicationContext)
             .cancel(chatNotificationId(roomCode))
+    }
+
+    fun removeConversationShortcut(context: Context, roomCode: String) {
+        val normalizedRoomCode = roomCode.trim().uppercase()
+        if (normalizedRoomCode.isBlank()) return
+        val appContext = context.applicationContext
+        val shortcutIds = listOf(chatShortcutId(normalizedRoomCode))
+        runCatching { ShortcutManagerCompat.removeDynamicShortcuts(appContext, shortcutIds) }
+        runCatching { ShortcutManagerCompat.removeLongLivedShortcuts(appContext, shortcutIds) }
     }
 
     suspend fun markChatSeenUpTo(
@@ -83,7 +130,8 @@ object ChatNotificationManager {
     /**
      * Evaluates [messagesAscending] (oldest -> newest), updates the shared per-uid `lastNotifiedAt`
      * cursor in [UserPreferencesRepository], and posts a MessagingStyle conversation notification
-     * when at least one new partner message qualifies.
+     * when at least one new partner message qualifies and the app is not already in the foreground
+     * (where the in-app banner handles notification).
      */
     suspend fun notifyIfNeeded(
         context: Context,
@@ -91,6 +139,7 @@ object ChatNotificationManager {
         currentUid: String,
         messagesAscending: List<CoupleMessage>,
         chatVisible: Boolean,
+        appInForeground: Boolean = false,
     ) {
         val normalizedRoomCode = roomCode.trim().uppercase()
         if (normalizedRoomCode.isBlank() || currentUid.isBlank()) return
@@ -100,17 +149,46 @@ object ChatNotificationManager {
             NotificationDispatcher.ensureNotificationChannel(appContext)
             val prefs = UserPreferencesRepository(appContext)
             val notificationsEnabled = NotificationDispatcher.areNotificationsEnabled(appContext)
+            val lastNotifiedAt = prefs.getLastChatNotifiedAtOnce(currentUid)
 
-            if (chatVisible) {
-                cancelChatNotification(appContext, normalizedRoomCode)
-                val latestMillis = messagesAscending.maxOfOrNull { it.createdAtMillis() } ?: 0L
-                if (latestMillis > 0L) {
-                    prefs.saveLastChatNotifiedAt(currentUid, latestMillis)
+            when (
+                evaluateChatNotificationDecision(
+                    messagesAscending = messagesAscending,
+                    currentUid = currentUid,
+                    lastNotifiedAt = lastNotifiedAt,
+                    chatVisible = chatVisible,
+                    appInForeground = appInForeground,
+                    notificationsEnabled = notificationsEnabled,
+                )
+            ) {
+                ChatNotificationDecision.SKIP -> return
+                ChatNotificationDecision.MARK_SEEN_ONLY -> {
+                    cancelChatNotification(appContext, normalizedRoomCode)
+                    val latestMillis = messagesAscending.maxOfOrNull { it.createdAtMillis() } ?: 0L
+                    if (latestMillis > 0L) {
+                        prefs.saveLastChatNotifiedAt(currentUid, latestMillis)
+                    }
+                    return
                 }
-                return
+                ChatNotificationDecision.ADVANCE_CURSOR_SUPPRESS_FOREGROUND -> {
+                    val qualifying = messagesAscending.filter { msg ->
+                        shouldNotify(
+                            message = msg,
+                            currentUid = currentUid,
+                            lastNotifiedAt = lastNotifiedAt,
+                            chatVisible = false,
+                            notificationsEnabled = true,
+                        ) && (lastNotifiedAt > 0L || msg.isUnreadFor(currentUid))
+                    }
+                    val latestNewMillis = qualifying.maxOfOrNull { it.createdAtMillis() } ?: 0L
+                    if (latestNewMillis > 0L) {
+                        prefs.saveLastChatNotifiedAt(currentUid, latestNewMillis)
+                    }
+                    return
+                }
+                ChatNotificationDecision.POST_NOTIFICATION -> Unit
             }
 
-            val lastNotifiedAt = prefs.getLastChatNotifiedAtOnce(currentUid)
             val qualifying = messagesAscending.filter { msg ->
                 shouldNotify(
                     message = msg,
@@ -168,9 +246,10 @@ object ChatNotificationManager {
         val appContext = context.applicationContext
         val normalizedRoomCode = roomCode.trim().uppercase()
         if (normalizedRoomCode.isBlank()) return
-        if (!NotificationDispatcher.areNotificationsEnabled(appContext)) return
 
         notifyMutex.withLock {
+            NotificationDispatcher.ensureNotificationChannel(appContext)
+            if (!NotificationDispatcher.areNotificationsEnabled(appContext)) return
             val prefs = UserPreferencesRepository(appContext)
             val nowMillis = System.currentTimeMillis()
             prefs.saveLastChatNotifiedAt(currentUid, nowMillis)
@@ -198,6 +277,83 @@ object ChatNotificationManager {
                 .addMessage(replyText, nowMillis, mePerson)
 
             val notificationId = chatNotificationId(normalizedRoomCode)
+            val notification = buildChatNotificationBuilder(
+                context = appContext,
+                roomCode = normalizedRoomCode,
+                partnerUid = partnerUid,
+                partnerName = partnerName,
+                shortcutId = shortcutId,
+                style = style,
+                onlyAlertOnce = true,
+            )
+                .setAutoCancel(true)
+                .build()
+
+            NotificationManagerCompat.from(appContext).notify(notificationId, notification)
+        }
+    }
+
+    /**
+     * Always ends the RemoteInput "sending" state on failure by reposting the notification with
+     * the same [chatNotificationId] and an added MessagingStyle failure status line.
+     */
+    suspend fun onInlineReplyFailed(
+        context: Context,
+        roomCode: String,
+        currentUid: String,
+        myNickname: String,
+        partnerUid: String,
+        partnerName: String,
+    ) {
+        val appContext = context.applicationContext
+        val normalizedRoomCode = roomCode.trim().uppercase()
+        if (normalizedRoomCode.isBlank()) return
+
+        notifyMutex.withLock {
+            NotificationDispatcher.ensureNotificationChannel(appContext)
+            if (!NotificationDispatcher.areNotificationsEnabled(appContext)) return
+            val nowMillis = System.currentTimeMillis()
+            val notificationId = chatNotificationId(normalizedRoomCode)
+
+            val mePerson = Person.Builder()
+                .setName(myNickname.ifBlank { "Kamu" })
+                .setKey(currentUid.ifBlank { "me" })
+                .build()
+
+            val partnerPerson = Person.Builder()
+                .setName(partnerName.ifBlank { "Pasangan" })
+                .setKey(partnerUid.ifBlank { "partner_$normalizedRoomCode" })
+                .setImportant(true)
+                .build()
+
+            val shortcutId = publishConversationShortcut(
+                context = appContext,
+                roomCode = normalizedRoomCode,
+                partnerName = partnerName.ifBlank { "Pasangan" },
+                partnerPerson = partnerPerson,
+            )
+
+            val systemManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val existingNotification = runCatching {
+                systemManager.activeNotifications.firstOrNull { it.id == notificationId }?.notification
+            }.getOrNull()
+            val existingStyle = existingNotification?.let {
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it)
+            }
+
+            val styleUser = existingStyle?.user ?: mePerson
+            val style = NotificationCompat.MessagingStyle(styleUser)
+                .setGroupConversation(false)
+
+            existingStyle?.messages
+                ?.filter { it.text?.toString() != INLINE_REPLY_FAILED_TEXT }
+                ?.takeLast(MAX_DISPLAYED_PARTNER_MESSAGES)
+                ?.forEach { msg ->
+                    style.addMessage(msg.text ?: "", msg.timestamp, msg.person)
+                }
+
+            style.addMessage(INLINE_REPLY_FAILED_TEXT, nowMillis, styleUser)
+
             val notification = buildChatNotificationBuilder(
                 context = appContext,
                 roomCode = normalizedRoomCode,

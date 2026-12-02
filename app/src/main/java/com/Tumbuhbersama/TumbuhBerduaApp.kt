@@ -3,9 +3,11 @@ package com.Tumbuhbersama
 import android.app.Application
 import android.content.Context
 import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
+import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.AppForegroundTracker
 import com.Tumbuhbersama.notifications.ChatNotificationCoordinator
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderScheduler
@@ -45,6 +47,11 @@ class AppContainer(application: Application) {
     }
     val chatRepository: ChatRepository
         get() = checkNotNull(chatRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val chatMessagesHubOrNull: ChatMessagesHub? by lazy {
+        chatRepositoryOrNull?.let { ChatMessagesHub(it) }
+    }
+    val chatMessagesHub: ChatMessagesHub
+        get() = checkNotNull(chatMessagesHubOrNull) { "Konfigurasi Firebase belum terpasang." }
     val reminderScheduler: ReminderScheduler by lazy {
         ReminderScheduler(appContext)
     }
@@ -52,11 +59,11 @@ class AppContainer(application: Application) {
         MorningAmbientAudioEngine()
     }
     fun createChatNotificationCoordinator(scope: CoroutineScope): ChatNotificationCoordinator? {
-        val chatRepo = chatRepositoryOrNull ?: return null
+        val hub = chatMessagesHubOrNull ?: return null
         return ChatNotificationCoordinator(
             appContext = appContext,
             preferencesRepository = preferencesRepository,
-            chatRepository = chatRepo,
+            chatMessagesHub = hub,
             scope = scope,
         )
     }
@@ -96,6 +103,7 @@ class TumbuhBerduaApp : Application() {
             }
         }
         container = AppContainer(this)
+        AppForegroundTracker.start()
         runCatching { WidgetRefreshScheduler.schedule(this) }
         runCatching {
             NotificationDispatcher.ensureNotificationChannel(this)

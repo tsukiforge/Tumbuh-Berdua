@@ -7,6 +7,7 @@ import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.StreakMilestone
 import com.Tumbuhbersama.config.TreeConfig
+import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
@@ -107,6 +108,7 @@ class TreeViewModel(
     private val chatRepository: ChatRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val ambientAudioEngine: MorningAmbientAudioEngine,
+    private val chatMessagesHub: ChatMessagesHub = ChatMessagesHub(chatRepository),
 ) : ViewModel() {
 
     private val _currentTime = MutableStateFlow(LocalTime.now())
@@ -180,7 +182,7 @@ class TreeViewModel(
     private val chatSummaryFlow: StateFlow<ChatSummarySnapshot> = roomFlow
         .flatMapLatest { state ->
             if (state is RoomUiState.Ready) {
-                chatRepository.observeMessages(roomCode)
+                chatMessagesHub.observeMessages(roomCode)
                     .map { messages ->
                         ChatSummarySnapshot(
                             latestMessage = messages.lastOrNull(),

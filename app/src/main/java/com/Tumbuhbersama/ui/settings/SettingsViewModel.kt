@@ -9,11 +9,13 @@ import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
 import com.Tumbuhbersama.notifications.NotificationDispatcher
 import com.Tumbuhbersama.notifications.ReminderScheduler
 import com.Tumbuhbersama.notifications.ReminderSlot
 import com.Tumbuhbersama.notifications.collectNotificationDiagnostics
+import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
 import com.Tumbuhbersama.widget.WidgetRefreshScheduler
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -235,11 +237,23 @@ class SettingsViewModel(
                 ReminderSlot.entries.forEach { reminderScheduler.cancelSlot(it) }
                 WidgetRefreshScheduler.cancel(appContext)
                 ambientAudioEngine.releaseAll()
+                clearAccountNotificationArtifacts(appContext, code)
                 preferencesRepository.clearUserData(currentUserId)
             }
             result
         } finally {
             _isDeletingAccount.value = false
+        }
+    }
+
+    internal companion object {
+        internal fun clearAccountNotificationArtifacts(context: Context, roomCode: String) {
+            if (roomCode.isNotBlank()) {
+                ChatNotificationManager.cancelChatNotification(context, roomCode)
+                ChatNotificationManager.removeConversationShortcut(context, roomCode)
+            }
+            NotificationDispatcher.cancelTestNotifications(context)
+            ChatVisibilityTracker.reset()
         }
     }
 

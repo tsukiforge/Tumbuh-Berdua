@@ -10,6 +10,7 @@ import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,46 +28,81 @@ class ChatReplyReceiver : BroadcastReceiver() {
             ?.uppercase()
             .orEmpty()
 
-        if (replyText.isEmpty() || roomCode.isEmpty()) return
+        if (roomCode.isEmpty()) return
 
         val partnerName = intent.getStringExtra(ChatNotificationManager.EXTRA_PARTNER_NAME)
             ?.ifBlank { "Pasangan" }
             ?: "Pasangan"
         val partnerUid = intent.getStringExtra(ChatNotificationManager.EXTRA_PARTNER_UID).orEmpty()
 
-        val pendingResult = goAsync()
+        val pendingResult: PendingResult? = goAsync()
         val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
+            var uid = ""
+            var nickname = "Kamu"
+            var resolvedPartnerUid = partnerUid
+            var sentSuccessfully = false
             try {
-                if (FirebaseApp.getApps(appContext).isEmpty()) return@launch
-                val uid = Firebase.auth.currentUser?.uid ?: return@launch
-                val prefs = UserPreferencesRepository(appContext)
-                val room = RoomRepository(appContext).getRoomOnce(roomCode)
-                val member = room?.memberOf(uid)
-                val nickname = member?.nickname?.ifBlank { null }
-                    ?: prefs.getNicknameOnce(uid).ifBlank { "Kamu" }
-                val avatarColorIndex = member?.avatarColorIndex ?: 0L
+                if (replyText.isNotEmpty() && FirebaseApp.getApps(appContext).isNotEmpty()) {
+                    uid = Firebase.auth.currentUser?.uid.orEmpty()
+                    if (uid.isNotBlank()) {
+                        val prefs = UserPreferencesRepository(appContext)
+                        val room = RoomRepository(appContext).getRoomOnce(roomCode)
+                        val member = room?.memberOf(uid)
+                        if (room != null && member != null) {
+                            nickname = member.nickname.ifBlank { null }
+                                ?: prefs.getNicknameOnce(uid).ifBlank { "Kamu" }
+                            val avatarColorIndex = member.avatarColorIndex
+                            if (resolvedPartnerUid.isBlank()) {
+                                resolvedPartnerUid = room.partnerOf(uid)?.uid.orEmpty()
+                            }
 
-                val sendResult = ChatRepository(appContext).sendMessage(
-                    roomCode = roomCode,
-                    senderNickname = nickname,
-                    senderAvatarColorIndex = avatarColorIndex,
-                    rawText = replyText,
-                )
+                            val sendResult = ChatRepository(appContext).sendMessage(
+                                roomCode = roomCode,
+                                senderNickname = nickname,
+                                senderAvatarColorIndex = avatarColorIndex,
+                                rawText = replyText,
+                            )
+                            sentSuccessfully = sendResult.isSuccess
+                        }
+                    }
+                }
 
-                if (sendResult.isSuccess) {
+                if (sentSuccessfully) {
                     ChatNotificationManager.onInlineReplySent(
                         context = appContext,
                         roomCode = roomCode,
                         currentUid = uid,
                         myNickname = nickname,
-                        partnerUid = partnerUid.ifBlank { room?.partnerOf(uid)?.uid.orEmpty() },
+                        partnerUid = resolvedPartnerUid,
                         partnerName = partnerName,
                         replyText = replyText,
                     )
+                } else {
+                    ChatNotificationManager.onInlineReplyFailed(
+                        context = appContext,
+                        roomCode = roomCode,
+                        currentUid = uid,
+                        myNickname = nickname,
+                        partnerUid = resolvedPartnerUid,
+                        partnerName = partnerName,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                runCatching {
+                    ChatNotificationManager.onInlineReplyFailed(
+                        context = appContext,
+                        roomCode = roomCode,
+                        currentUid = uid,
+                        myNickname = nickname,
+                        partnerUid = resolvedPartnerUid,
+                        partnerName = partnerName,
+                    )
                 }
             } finally {
-                pendingResult.finish()
+                pendingResult?.finish()
             }
         }
     }

@@ -2,7 +2,7 @@ package com.Tumbuhbersama.notifications
 
 import android.content.Context
 import android.util.Log
-import com.Tumbuhbersama.data.ChatRepository
+import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.ui.chat.ChatVisibilityTracker
 import com.google.firebase.Firebase
@@ -21,9 +21,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
- * Maintains ONE Firestore listener on the latest 20 messages while the app process is alive,
+ * Observes the last 20 messages via the app-scoped [ChatMessagesHub] while the process is alive,
  * signed in, and joined to a room, posting chat notifications whenever [ChatVisibilityTracker]
- * reports that the chat screen is not visible.
+ * reports that the chat screen is not visible and [AppForegroundTracker] reports background.
  *
  * NOTE (No-Blaze architecture): Without FCM push notifications, delivery while the app process
  * is completely terminated depends on periodic WorkManager background polling (~15 minutes or more).
@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 class ChatNotificationCoordinator(
     private val appContext: Context,
     private val preferencesRepository: UserPreferencesRepository,
-    private val chatRepository: ChatRepository,
+    private val chatMessagesHub: ChatMessagesHub,
     private val scope: CoroutineScope,
 ) {
     private var started = false
@@ -57,7 +57,7 @@ class ChatNotificationCoordinator(
                     if (uid.isNullOrBlank() || roomCode.isBlank()) {
                         flowOf(Triple("", "", emptyList()))
                     } else {
-                        chatRepository.observeRecentMessages(roomCode, limit = RECENT_MESSAGES_LIMIT)
+                        chatMessagesHub.observeRecentMessages(roomCode, limit = RECENT_MESSAGES_LIMIT)
                             .catch { error ->
                                 if (error is CancellationException) throw error
                                 Log.w(TAG, "ChatNotificationCoordinator listener error for $roomCode", error)
@@ -76,6 +76,7 @@ class ChatNotificationCoordinator(
                         currentUid = uid,
                         messagesAscending = messages,
                         chatVisible = ChatVisibilityTracker.isChatVisible.value,
+                        appInForeground = AppForegroundTracker.isForeground.value,
                     )
                 }
         }
@@ -98,6 +99,6 @@ class ChatNotificationCoordinator(
 
     private companion object {
         const val TAG = "ChatNotifCoordinator"
-        const val RECENT_MESSAGES_LIMIT = 20L
+        const val RECENT_MESSAGES_LIMIT = 20
     }
 }

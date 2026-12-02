@@ -192,6 +192,12 @@ object NotificationDispatcher : PushMessagingBridge {
         return true
     }
 
+    fun cancelTestNotifications(context: Context) {
+        val managerCompat = NotificationManagerCompat.from(context.applicationContext)
+        managerCompat.cancel(TEST_REMINDER_NOTIFICATION_ID)
+        managerCompat.cancel(TEST_CHAT_NOTIFICATION_ID)
+    }
+
     override fun onNewFcmToken(token: String) {
         // Hook for future FCM token registration to Firestore when FCM is added.
     }
