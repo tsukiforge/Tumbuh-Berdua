@@ -383,6 +383,22 @@ test("Location sharing: member write/read, non-member denied, no cross-user writ
   await assertSucceeds(
     aliceDb.collection("rooms").doc(ROOM_CODE).set(createRoomPayload(ALICE_UID, "Rani", created))
   );
+
+  const aliceLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
+  const aliceLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
+  const bobLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
+  const bobLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
+  const charlieLocAsCharlie = charlieDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(CHARLIE_UID);
+  const charlieLocations = charlieDb.collection("rooms").doc(ROOM_CODE).collection("locations");
+
+  // 0. Solo (1-member) room cannot write or read/list locations
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2088, 106.8456, 15.0, "exact"))
+  );
+  await assertFails(aliceLocAsAlice.get());
+  await assertFails(aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").get());
+
+  // Bob joins -> now a 2-member room
   await assertSucceeds(
     bobDb.collection("rooms").doc(ROOM_CODE).update({
       memberUids: [ALICE_UID, BOB_UID],
@@ -396,13 +412,7 @@ test("Location sharing: member write/read, non-member denied, no cross-user writ
     })
   );
 
-  const aliceLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
-  const aliceLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
-  const bobLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
-  const bobLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
-  const charlieLocations = charlieDb.collection("rooms").doc(ROOM_CODE).collection("locations");
-
-  // 1. Member can create/update own location and read partner's location
+  // 1. Member can create/update own location and read partner's location in a 2-member room
   await assertSucceeds(
     aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2088, 106.8456, 15.0, "exact"))
   );
@@ -422,7 +432,7 @@ test("Location sharing: member write/read, non-member denied, no cross-user writ
   await assertFails(charlieLocations.doc(ALICE_UID).get());
   await assertFails(charlieLocations.get());
   await assertFails(
-    charlieLocations.doc(CHARLIE_UID).set(createLocationPayload(charlieDb, CHARLIE_UID, -6.2, 106.8, 10, "exact"))
+    charlieLocAsCharlie.set(createLocationPayload(charlieDb, CHARLIE_UID, -6.2, 106.8, 10, "exact"))
   );
   await assertFails(charlieLocations.doc(ALICE_UID).delete());
 
@@ -479,5 +489,54 @@ test("Location sharing: member write/read, non-member denied, no cross-user writ
   // 5. Partner cannot delete owner's document, but owner can delete own document
   await assertFails(aliceLocAsBob.delete());
   await assertSucceeds(aliceLocAsAlice.delete());
+
+  // 6. Partner swap scenario: Bob leaves (back to 1-member room), then Charlie joins
+  await assertSucceeds(bobLocAsBob.delete());
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_CODE).update({
+      memberUids: [ALICE_UID],
+      members: {
+        [ALICE_UID]: {
+          uid: ALICE_UID,
+          nickname: "Rani",
+          avatarColorIndex: 0,
+          lastWakeDate: "",
+        },
+      },
+      updatedAt: new Date(Date.now() - 6000),
+    })
+  );
+
+  // Solo Alice cannot write or read while partner is absent
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 15, "exact"))
+  );
+  await assertFails(aliceLocAsAlice.get());
+  await assertFails(bobLocAsBob.get());
+
+  // Charlie joins as the new 2nd member
+  await assertSucceeds(
+    charlieDb.collection("rooms").doc(ROOM_CODE).update({
+      memberUids: [ALICE_UID, CHARLIE_UID],
+      [`members.${CHARLIE_UID}`]: {
+        uid: CHARLIE_UID,
+        nickname: "Citra",
+        avatarColorIndex: 1,
+        lastWakeDate: "",
+      },
+      updatedAt: new Date(Date.now() - 4000),
+    })
+  );
+
+  // Alice and Charlie can write/read; former partner Bob remains denied
+  await assertSucceeds(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.21, 106.85, 15, "exact"))
+  );
+  await assertSucceeds(
+    charlieLocAsCharlie.set(createLocationPayload(charlieDb, CHARLIE_UID, -6.22, 106.86, 20, "exact"))
+  );
+  await assertSucceeds(charlieLocations.doc(ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(CHARLIE_UID).get());
+  await assertFails(bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID).get());
 });
 

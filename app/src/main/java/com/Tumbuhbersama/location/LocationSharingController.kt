@@ -5,6 +5,7 @@ import android.content.Context
 import android.location.Location
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -23,19 +24,25 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 const val LOCATION_UPDATE_INTERVAL_MS = 60_000L
 const val LOCATION_MIN_UPDATE_DISTANCE_METERS = 50f
 const val LOCATION_MIN_WRITE_DISTANCE_METERS = 50.0
 const val LOCATION_MAX_WRITE_INTERVAL_MS = 2L * 60L * 1000L
+const val MAX_LOCATION_FIX_AGE_NANOS = 2L * 60L * 1_000_000_000L
+const val MAX_SEED_ACCURACY_METERS = 1000f
 
 /**
  * Pure gate deciding whether a new location fix should be persisted to Firestore.
@@ -57,6 +64,41 @@ fun shouldWriteLocation(
 }
 
 /**
+ * Pure age check for a location fix based on monotonic elapsed realtime nanoseconds.
+ * Returns true only when the fix is strictly newer than [maxAgeNanos] (under 2 minutes).
+ */
+fun isLocationFixFresh(
+    locationElapsedRealtimeNanos: Long,
+    nowElapsedRealtimeNanos: Long,
+    maxAgeNanos: Long = MAX_LOCATION_FIX_AGE_NANOS,
+): Boolean {
+    if (locationElapsedRealtimeNanos <= 0L || nowElapsedRealtimeNanos <= 0L) return false
+    val ageNanos = nowElapsedRealtimeNanos - locationElapsedRealtimeNanos
+    return ageNanos in 0L until maxAgeNanos
+}
+
+/**
+ * Pure gate deciding whether a cached `lastLocation` is fresh (< 2 minutes) and accurate enough
+ * (<= 1000 m) to seed an initial write immediately upon starting updates.
+ */
+fun shouldSeedLastLocation(
+    locationElapsedRealtimeNanos: Long,
+    nowElapsedRealtimeNanos: Long,
+    hasAccuracy: Boolean,
+    accuracyMeters: Float,
+    maxAgeNanos: Long = MAX_LOCATION_FIX_AGE_NANOS,
+    maxAccuracyMeters: Float = MAX_SEED_ACCURACY_METERS,
+): Boolean {
+    if (!isLocationFixFresh(locationElapsedRealtimeNanos, nowElapsedRealtimeNanos, maxAgeNanos)) {
+        return false
+    }
+    if (!hasAccuracy || !accuracyMeters.isFinite() || accuracyMeters < 0f) {
+        return false
+    }
+    return accuracyMeters <= maxAccuracyMeters
+}
+
+/**
  * Resolves the coordinate payload for the requested precision mode without mutating exact fixes
  * or leaking raw coordinates in approximate mode.
  */
@@ -72,7 +114,8 @@ fun preparePointForPrecision(
 /**
  * Foreground-only location capture controller backed by [FusedLocationProviderClient] and
  * [AppForegroundTracker]. Never uses background location permissions or foreground services,
- * and stops updates immediately on `ON_STOP`.
+ * stops updates immediately on `ON_STOP`, and restricts capture to 2-member rooms where the user
+ * has explicitly consented for the current partner.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocationSharingController(
@@ -81,16 +124,19 @@ class LocationSharingController(
     private val locationRepositoryProvider: () -> LocationRepository?,
     private val scope: CoroutineScope,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val elapsedRealtimeNanosProvider: () -> Long = { SystemClock.elapsedRealtimeNanos() },
 ) : DefaultLifecycleObserver {
 
     private data class SessionKey(
         val uid: String = "",
         val roomCode: String = "",
+        val partnerUid: String = "",
     )
 
     private data class ActiveConfig(
         val uid: String,
         val roomCode: String,
+        val partnerUid: String,
         val precision: LocationPrecision,
     )
 
@@ -98,6 +144,8 @@ class LocationSharingController(
         val enabled: Boolean,
         val paused: Boolean,
         val precision: LocationPrecision,
+        val consentShown: Boolean,
+        val consentPartnerUid: String,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -106,6 +154,12 @@ class LocationSharingController(
     }
 
     private val _session = MutableStateFlow(SessionKey())
+    private val _partnerUid = MutableStateFlow("")
+    val partnerUidFlow: StateFlow<String> = _partnerUid.asStateFlow()
+
+    private val _oneTimeNotice = MutableStateFlow<String?>(null)
+    val oneTimeNotice: StateFlow<String?> = _oneTimeNotice.asStateFlow()
+
     private val _environmentTick = MutableStateFlow(0)
 
     @Volatile
@@ -118,11 +172,15 @@ class LocationSharingController(
     private var updatesRegistered = false
 
     @Volatile
+    private var partnerTransitionActive = false
+
+    @Volatile
     private var activeConfig: ActiveConfig? = null
 
     private val writeStateLock = Any()
     private var lastWrittenPoint: LatLngPoint? = null
     private var lastWrittenAtMillis: Long = 0L
+    private var lastHandledConsentMismatchKey: String = ""
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -148,14 +206,54 @@ class LocationSharingController(
         }
     }
 
-    fun setSession(uid: String?, roomCode: String?) {
+    fun setSession(uid: String?, roomCode: String?, partnerUid: String? = null) {
         val cleanUid = uid.orEmpty().trim()
         val cleanRoom = roomCode.orEmpty().trim().uppercase()
-        val next = SessionKey(uid = cleanUid, roomCode = cleanRoom)
-        if (_session.value != next) {
-            resetWriteCursor()
-            _session.value = next
+        val cleanPartner = partnerUid.orEmpty().trim()
+        val next = SessionKey(uid = cleanUid, roomCode = cleanRoom, partnerUid = cleanPartner)
+        val previous = _session.value
+        if (previous == next) return
+
+        val sameUserAndRoom = previous.uid.isNotBlank() &&
+            previous.uid == next.uid &&
+            previous.roomCode.isNotBlank() &&
+            previous.roomCode == next.roomCode
+        val partnerRemovedLive = sameUserAndRoom &&
+            previous.partnerUid.isNotBlank() &&
+            next.partnerUid.isBlank()
+        val partnerSwappedLive = sameUserAndRoom &&
+            previous.partnerUid.isNotBlank() &&
+            next.partnerUid.isNotBlank() &&
+            previous.partnerUid != next.partnerUid
+
+        activeConfig = null
+        stopLocationUpdatesNow()
+        resetWriteCursor()
+        lastHandledConsentMismatchKey = ""
+        if (partnerRemovedLive || partnerSwappedLive) {
+            partnerTransitionActive = true
         }
+        _partnerUid.value = cleanPartner
+        _session.value = next
+
+        if (partnerRemovedLive || partnerSwappedLive) {
+            scope.launch {
+                try {
+                    handlePartnerTransition(
+                        uid = next.uid,
+                        roomCode = next.roomCode,
+                        newPartnerUid = next.partnerUid,
+                        wasRemoved = partnerRemovedLive,
+                    )
+                } finally {
+                    partnerTransitionActive = false
+                }
+            }
+        }
+    }
+
+    fun consumeOneTimeNotice() {
+        _oneTimeNotice.value = null
     }
 
     fun refreshEnvironmentState() {
@@ -178,17 +276,58 @@ class LocationSharingController(
         stopLocationUpdatesNow()
     }
 
+    private suspend fun handlePartnerTransition(
+        uid: String,
+        roomCode: String,
+        newPartnerUid: String,
+        wasRemoved: Boolean,
+    ) {
+        val wasEnabled = preferencesRepository.getLocationSharingEnabledOnce(uid)
+        val wasPaused = preferencesRepository.getLocationSharingPausedOnce(uid)
+        if (wasEnabled) {
+            runCatching { locationRepositoryProvider()?.stopSharing(roomCode) }
+                .onFailure { if (it is CancellationException) throw it }
+            if (!wasPaused) {
+                preferencesRepository.setLocationSharingPaused(uid, true)
+                _oneTimeNotice.value = if (wasRemoved) {
+                    "Pasangan meninggalkan ruangan — berbagi lokasi dijeda dan lokasimu dihapus."
+                } else {
+                    "Pasangan di ruangan berubah — berbagi lokasi dijeda sampai kamu menyetujui ulang."
+                }
+            } else if (newPartnerUid.isNotBlank()) {
+                _oneTimeNotice.value =
+                    "Pasangan di ruangan berubah — persetujuan ulang diperlukan sebelum berbagi."
+            }
+        }
+    }
+
     private suspend fun observeSharingPolicy() {
         val prefsFlow = _session.flatMapLatest { session ->
             if (session.uid.isBlank()) {
-                flowOf(PrefsSnapshot(enabled = false, paused = false, precision = LocationPrecision.EXACT))
+                flowOf(
+                    PrefsSnapshot(
+                        enabled = false,
+                        paused = false,
+                        precision = LocationPrecision.EXACT,
+                        consentShown = false,
+                        consentPartnerUid = "",
+                    ),
+                )
             } else {
                 combine(
                     preferencesRepository.locationSharingEnabledFlow(session.uid),
                     preferencesRepository.locationSharingPausedFlow(session.uid),
                     preferencesRepository.locationPrecisionFlow(session.uid),
-                ) { enabled, paused, precision ->
-                    PrefsSnapshot(enabled = enabled, paused = paused, precision = precision)
+                    preferencesRepository.locationConsentShownFlow(session.uid),
+                    preferencesRepository.locationConsentPartnerUidFlow(session.uid),
+                ) { enabled, paused, precision, consentShown, consentPartnerUid ->
+                    PrefsSnapshot(
+                        enabled = enabled,
+                        paused = paused,
+                        precision = precision,
+                        consentShown = consentShown,
+                        consentPartnerUid = consentPartnerUid,
+                    )
                 }
             }
         }
@@ -199,21 +338,56 @@ class LocationSharingController(
             AppForegroundTracker.isForeground,
             _environmentTick,
         ) { session, prefs, isForeground, _ ->
-            val canCollect = session.uid.isNotBlank() &&
+            val hasTwoMemberRoom = session.uid.isNotBlank() &&
+                session.roomCode.matches(RoomRepository.ROOM_CODE_REGEX) &&
+                session.partnerUid.isNotBlank()
+            val hasPartnerConsent = hasConsentForCurrentPartner(
+                consentShown = prefs.consentShown,
+                consentedPartnerUid = prefs.consentPartnerUid,
+                currentPartnerUid = session.partnerUid,
+            )
+
+            // Guard when reopening the app if sharing was left active for a partner who is now
+            // absent or replaced while the app was closed.
+            if (!partnerTransitionActive &&
+                session.uid.isNotBlank() &&
                 session.roomCode.matches(RoomRepository.ROOM_CODE_REGEX) &&
                 prefs.enabled &&
+                !prefs.paused
+            ) {
+                val mismatchKey = "${session.uid}|${session.roomCode}|${session.partnerUid}|${prefs.consentPartnerUid}"
+                if ((!hasTwoMemberRoom || !hasPartnerConsent) && lastHandledConsentMismatchKey != mismatchKey) {
+                    lastHandledConsentMismatchKey = mismatchKey
+                    scope.launch {
+                        runCatching { locationRepositoryProvider()?.stopSharing(session.roomCode) }
+                            .onFailure { if (it is CancellationException) throw it }
+                        preferencesRepository.setLocationSharingPaused(session.uid, true)
+                        _oneTimeNotice.value = if (!hasTwoMemberRoom) {
+                            "Pasangan belum ada di ruangan — berbagi lokasi dijeda dan lokasimu dihapus."
+                        } else {
+                            "Pasangan di ruangan berubah — berbagi lokasi dijeda sampai kamu menyetujui ulang."
+                        }
+                    }
+                }
+            }
+
+            val canCollect = hasTwoMemberRoom &&
+                prefs.enabled &&
                 !prefs.paused &&
+                hasPartnerConsent &&
                 isForeground &&
                 hasAnyLocationPermission(appContext) &&
                 isLocationServicesEnabled(appContext)
+
             if (canCollect) {
                 ActiveConfig(
                     uid = session.uid,
                     roomCode = session.roomCode,
+                    partnerUid = session.partnerUid,
                     precision = prefs.precision,
                 )
             } else {
-                if (!prefs.enabled) {
+                if (!prefs.enabled || prefs.paused || !hasTwoMemberRoom || !hasPartnerConsent) {
                     resetWriteCursor()
                 }
                 null
@@ -227,7 +401,8 @@ class LocationSharingController(
             }
             if (previousConfig?.precision != nextConfig.precision ||
                 previousConfig.roomCode != nextConfig.roomCode ||
-                previousConfig.uid != nextConfig.uid
+                previousConfig.uid != nextConfig.uid ||
+                previousConfig.partnerUid != nextConfig.partnerUid
             ) {
                 resetWriteCursor()
             }
@@ -259,11 +434,18 @@ class LocationSharingController(
                     Log.w(TAG, "Failed to start foreground location updates", err)
                 }
             }
-            // Seed with cached fix if valid so the partner sees a fresh point immediately upon enable.
             runCatching {
                 client.lastLocation.addOnSuccessListener { cachedLocation ->
                     if (cachedLocation != null && activeConfig != null) {
-                        handleLocationFix(cachedLocation)
+                        val freshEnoughToSeed = shouldSeedLastLocation(
+                            locationElapsedRealtimeNanos = cachedLocation.elapsedRealtimeNanos,
+                            nowElapsedRealtimeNanos = elapsedRealtimeNanosProvider(),
+                            hasAccuracy = cachedLocation.hasAccuracy(),
+                            accuracyMeters = cachedLocation.accuracy,
+                        )
+                        if (freshEnoughToSeed) {
+                            handleLocationFix(cachedLocation)
+                        }
                     }
                 }
             }
@@ -283,9 +465,12 @@ class LocationSharingController(
         }
     }
 
-    private fun handleLocationFix(location: Location) {
+    internal fun handleLocationFix(location: Location) {
         val config = activeConfig ?: return
         if (!AppForegroundTracker.isForeground.value) return
+        if (!isLocationFixFresh(location.elapsedRealtimeNanos, elapsedRealtimeNanosProvider())) {
+            return
+        }
         val repo = locationRepositoryProvider() ?: return
 
         val lat = location.latitude

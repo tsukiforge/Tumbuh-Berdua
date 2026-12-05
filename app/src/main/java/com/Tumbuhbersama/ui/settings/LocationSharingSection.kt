@@ -47,6 +47,8 @@ import com.Tumbuhbersama.location.LocationSharingStatus
 @Composable
 fun LocationSharingCard(
     roomCode: String,
+    hasPartner: Boolean,
+    hasConsentForPartner: Boolean,
     isBusy: Boolean,
     sharingEnabled: Boolean,
     sharingPaused: Boolean,
@@ -64,6 +66,7 @@ fun LocationSharingCard(
     modifier: Modifier = Modifier,
 ) {
     val hasRoom = roomCode.isNotBlank()
+    val canEnableWithPartner = hasRoom && hasPartner
     val statusColor = when (status) {
         LocationSharingStatus.ACTIVE -> MaterialTheme.colorScheme.primary
         LocationSharingStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
@@ -114,7 +117,7 @@ fun LocationSharingCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Switch(
                     checked = sharingEnabled,
-                    enabled = hasRoom && !isBusy,
+                    enabled = (canEnableWithPartner || sharingEnabled) && !isBusy,
                     onCheckedChange = onSwitchChanged,
                     modifier = Modifier.testTag("location_sharing_switch"),
                 )
@@ -122,8 +125,12 @@ fun LocationSharingCard(
 
             val detailText = when {
                 !hasRoom -> "Masuk ke ruangan bersama pasangan dulu untuk membagikan lokasi."
+                !hasPartner ->
+                    "Menunggu pasangan bergabung di ruangan. Berbagi lokasi hanya aktif jika ruangan berisi 2 anggota."
                 status == LocationSharingStatus.ACTIVE ->
                     "Hanya aktif saat aplikasi dibuka. Pasangan hanya melihat titik terakhirmu."
+                sharingEnabled && !hasConsentForPartner ->
+                    "Dijeda karena pasangan berubah. Setujui ulang dialog izin berbagi sebelum melanjutkan."
                 sharingEnabled && permissionState == LocationPermissionState.PermanentlyDenied ->
                     "Dijeda karena izin lokasi ditolak permanen. Aktifkan izin dari pengaturan aplikasi."
                 sharingEnabled && permissionState != LocationPermissionState.Granted ->
@@ -131,9 +138,9 @@ fun LocationSharingCard(
                 sharingEnabled && !locationServicesEnabled ->
                     "Dijeda karena layanan lokasi perangkat (GPS) sedang mati."
                 sharingEnabled && sharingPaused ->
-                    "Berbagi dijeda sementara. Titik terakhir belum dihapus sampai kamu menghentikannya."
+                    "Jeda menyembunyikan lokasimu dari pasangan. Ketuk Lanjutkan untuk mulai membagikan lagi."
                 else ->
-                    "Lokasi tidak dibagikan. Pasangan tidak bisa mengaktifkan fitur ini untukmu."
+                    "Lokasi tidak dibagikan. Jeda menyembunyikan lokasimu dari pasangan, dan pasangan tidak bisa mengaktifkan fitur ini untukmu."
             }
             Text(
                 text = detailText,
@@ -141,7 +148,7 @@ fun LocationSharingCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            if (hasRoom && permissionState == LocationPermissionState.PermanentlyDenied) {
+            if (canEnableWithPartner && permissionState == LocationPermissionState.PermanentlyDenied) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -175,7 +182,7 @@ fun LocationSharingCard(
                         }
                     }
                 }
-            } else if (hasRoom && sharingEnabled && permissionState == LocationPermissionState.CanAsk) {
+            } else if (canEnableWithPartner && sharingEnabled && permissionState == LocationPermissionState.CanAsk) {
                 OutlinedButton(
                     onClick = onRequestPermissionOrConsent,
                     shape = RoundedCornerShape(24.dp),
@@ -188,7 +195,7 @@ fun LocationSharingCard(
                 }
             }
 
-            if (hasRoom && sharingEnabled && !locationServicesEnabled) {
+            if (canEnableWithPartner && sharingEnabled && !locationServicesEnabled) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
@@ -269,7 +276,7 @@ fun LocationSharingCard(
             ) {
                 OutlinedButton(
                     onClick = onTogglePause,
-                    enabled = hasRoom && sharingEnabled && !isBusy,
+                    enabled = hasRoom && sharingEnabled && !isBusy && (!sharingPaused || hasPartner),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -289,6 +296,12 @@ fun LocationSharingCard(
                     Text(if (sharingPaused) "Lanjutkan" else "Jeda")
                 }
             }
+
+            Text(
+                text = "Jeda menyembunyikan lokasimu dari pasangan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             OutlinedButton(
                 onClick = onStopAndDelete,

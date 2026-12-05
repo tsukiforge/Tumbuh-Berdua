@@ -81,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.Tumbuhbersama.TumbuhBerduaApp
 import com.Tumbuhbersama.audio.RoomAmbiencePlayer
 import com.Tumbuhbersama.config.AmbientWeather
@@ -92,6 +93,7 @@ import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.location.LocationSharingStatus
 import com.Tumbuhbersama.location.hasAnyLocationPermission
+import com.Tumbuhbersama.location.hasConsentForCurrentPartner
 import com.Tumbuhbersama.location.isLocationServicesEnabled
 import com.Tumbuhbersama.location.resolveLocationSharingStatus
 import com.Tumbuhbersama.notifications.NotificationPermissionState
@@ -106,6 +108,7 @@ import com.Tumbuhbersama.ui.components.StreakCelebrationOverlay
 import com.Tumbuhbersama.ui.components.WakeTimelineBar
 import com.Tumbuhbersama.ui.theme.AvatarPastels
 import com.Tumbuhbersama.ui.theme.BotanicalSerifFamily
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -130,22 +133,43 @@ fun TreeScreen(
         (context.applicationContext as? TumbuhBerduaApp)?.container?.preferencesRepository
             ?: UserPreferencesRepository(context.applicationContext)
     }
+    val locationController = remember(context) {
+        (context.applicationContext as? TumbuhBerduaApp)?.container?.locationSharingController
+    }
 
     val locationSharingEnabled by prefsRepository.locationSharingEnabledFlow(state.currentUserId)
         .collectAsStateWithLifecycle(initialValue = false)
     val locationSharingPaused by prefsRepository.locationSharingPausedFlow(state.currentUserId)
         .collectAsStateWithLifecycle(initialValue = false)
+    val locationConsentShown by prefsRepository.locationConsentShownFlow(state.currentUserId)
+        .collectAsStateWithLifecycle(initialValue = false)
+    val locationConsentPartnerUid by prefsRepository.locationConsentPartnerUidFlow(state.currentUserId)
+        .collectAsStateWithLifecycle(initialValue = "")
+    val locationOneTimeNotice by (locationController?.oneTimeNotice ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = null)
     var hasLocationPermission by remember(context) {
         mutableStateOf(hasAnyLocationPermission(context))
     }
     var locationServicesOn by remember(context) {
         mutableStateOf(isLocationServicesEnabled(context))
     }
+    val currentPartnerUid = (state.roomState as? RoomUiState.Ready)
+        ?.room
+        ?.memberUids
+        ?.takeIf { it.size == 2 }
+        ?.firstOrNull { it != state.currentUserId }
+    val hasPartnerConsent = hasConsentForCurrentPartner(
+        consentShown = locationConsentShown,
+        consentedPartnerUid = locationConsentPartnerUid,
+        currentPartnerUid = currentPartnerUid,
+    )
     val isLocationSharingActive = resolveLocationSharingStatus(
         enabled = locationSharingEnabled,
         paused = locationSharingPaused,
         hasPermission = hasLocationPermission,
         locationServicesEnabled = locationServicesOn,
+        hasPartner = !currentPartnerUid.isNullOrBlank(),
+        hasConsentForPartner = hasPartnerConsent,
     ) == LocationSharingStatus.ACTIVE
 
     // Request Android 13+ notification permission gently at most once when CanAsk,
@@ -180,6 +204,16 @@ fun TreeScreen(
     // Loop the bundled ambience track while the room is open and sound is enabled.
     val ambiencePlayer = remember(context) { RoomAmbiencePlayer(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(locationOneTimeNotice, lifecycleOwner) {
+        val notice = locationOneTimeNotice
+        if (!notice.isNullOrBlank()) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                snackbarHostState.showSnackbar(notice)
+                locationController?.consumeOneTimeNotice()
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->

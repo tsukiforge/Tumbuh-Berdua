@@ -59,6 +59,7 @@ class UserPreferencesRepository(private val context: Context) {
         fun locationSharingPaused(uid: String) = booleanPreferencesKey("location_sharing_paused_$uid")
         fun locationPrecision(uid: String) = stringPreferencesKey("location_precision_$uid")
         fun locationConsentShown(uid: String) = booleanPreferencesKey("location_consent_shown_$uid")
+        fun locationConsentPartnerUid(uid: String) = stringPreferencesKey("location_consent_partner_uid_$uid")
     }
 
     fun roomCodeFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
@@ -155,6 +156,15 @@ class UserPreferencesRepository(private val context: Context) {
             }
         }
 
+    fun locationConsentPartnerUidFlow(uid: String): Flow<String> =
+        if (uid.isBlank()) {
+            flowOf("")
+        } else {
+            context.dataStore.data.map { prefs ->
+                prefs[Keys.locationConsentPartnerUid(uid)].orEmpty()
+            }
+        }
+
     suspend fun getRoomCodeOnce(uid: String): String = roomCodeFlow(uid).first()
 
     suspend fun getNicknameOnce(uid: String): String = nicknameFlow(uid).first()
@@ -186,6 +196,11 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun getLocationConsentShownOnce(uid: String): Boolean {
         if (uid.isBlank()) return false
         return locationConsentShownFlow(uid).first()
+    }
+
+    suspend fun getLocationConsentPartnerUidOnce(uid: String): String {
+        if (uid.isBlank()) return ""
+        return locationConsentPartnerUidFlow(uid).first()
     }
 
     suspend fun getLastReminderWorkerRunOnce(): Pair<Long, String> = lastReminderWorkerRunFlow.first()
@@ -253,6 +268,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.lastSeenStreak(uid))
             prefs.remove(Keys.locationSharingEnabled(uid))
             prefs.remove(Keys.locationSharingPaused(uid))
+            prefs.remove(Keys.locationConsentPartnerUid(uid))
         }
     }
 
@@ -373,6 +389,18 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLocationConsentPartnerUid(uid: String, partnerUid: String) {
+        if (uid.isBlank()) return
+        val cleanPartner = partnerUid.trim()
+        context.dataStore.edit { prefs ->
+            if (cleanPartner.isEmpty()) {
+                prefs.remove(Keys.locationConsentPartnerUid(uid))
+            } else {
+                prefs[Keys.locationConsentPartnerUid(uid)] = cleanPartner
+            }
+        }
+    }
+
     /** Removes every preference that belongs to [uid], used when the account is deleted. */
     suspend fun clearUserData(uid: String) {
         if (uid.isBlank()) return
@@ -389,6 +417,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.locationSharingPaused(uid))
             prefs.remove(Keys.locationPrecision(uid))
             prefs.remove(Keys.locationConsentShown(uid))
+            prefs.remove(Keys.locationConsentPartnerUid(uid))
         }
     }
 }

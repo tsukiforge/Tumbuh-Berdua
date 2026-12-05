@@ -102,7 +102,7 @@ fun relativeTime(
     updatedAtMillis: Long,
     nowMillis: Long = System.currentTimeMillis(),
 ): String {
-    if (updatedAtMillis <= 0L) return "baru saja"
+    if (updatedAtMillis <= 0L) return "waktu tidak diketahui"
     val diffMillis = (nowMillis - updatedAtMillis).coerceAtLeast(0L)
     val minutes = diffMillis / 60_000L
     return when {

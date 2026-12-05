@@ -7,9 +7,14 @@ import com.Tumbuhbersama.data.model.haversineMeters
 import com.Tumbuhbersama.location.LOCATION_MAX_WRITE_INTERVAL_MS
 import com.Tumbuhbersama.location.LocationPermissionState
 import com.Tumbuhbersama.location.LocationSharingStatus
+import com.Tumbuhbersama.location.MAX_LOCATION_FIX_AGE_NANOS
+import com.Tumbuhbersama.location.MAX_SEED_ACCURACY_METERS
+import com.Tumbuhbersama.location.hasConsentForCurrentPartner
+import com.Tumbuhbersama.location.isLocationFixFresh
 import com.Tumbuhbersama.location.preparePointForPrecision
 import com.Tumbuhbersama.location.resolveLocationPermissionState
 import com.Tumbuhbersama.location.resolveLocationSharingStatus
+import com.Tumbuhbersama.location.shouldSeedLastLocation
 import com.Tumbuhbersama.location.shouldWriteLocation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -197,8 +202,102 @@ class LocationSharingUnitTest {
                 paused = false,
                 hasPermission = true,
                 locationServicesEnabled = true,
+                hasPartner = true,
+                hasConsentForPartner = true,
             ),
         )
         assertEquals("Sedang dibagikan", LocationSharingStatus.ACTIVE.label)
+
+        assertEquals(
+            LocationSharingStatus.PAUSED,
+            resolveLocationSharingStatus(
+                enabled = true,
+                paused = false,
+                hasPermission = true,
+                locationServicesEnabled = true,
+                hasPartner = false,
+                hasConsentForPartner = true,
+            ),
+        )
+        assertEquals(
+            LocationSharingStatus.PAUSED,
+            resolveLocationSharingStatus(
+                enabled = true,
+                paused = false,
+                hasPermission = true,
+                locationServicesEnabled = true,
+                hasPartner = true,
+                hasConsentForPartner = false,
+            ),
+        )
+    }
+
+    @Test
+    fun isLocationFixFresh_requiresFixStrictlyUnderTwoMinutesOld() {
+        val nowNanos = 500_000_000_000L
+
+        assertTrue(isLocationFixFresh(nowNanos, nowNanos))
+        assertTrue(isLocationFixFresh(nowNanos - (MAX_LOCATION_FIX_AGE_NANOS - 1L), nowNanos))
+        assertFalse(isLocationFixFresh(nowNanos - MAX_LOCATION_FIX_AGE_NANOS, nowNanos))
+        assertFalse(isLocationFixFresh(nowNanos - (MAX_LOCATION_FIX_AGE_NANOS + 5_000_000_000L), nowNanos))
+        assertFalse(isLocationFixFresh(0L, nowNanos))
+        assertFalse(isLocationFixFresh(nowNanos + 1_000_000L, nowNanos))
+    }
+
+    @Test
+    fun shouldSeedLastLocation_requiresFreshFixAndAccuracyUpTo1000Meters() {
+        val nowNanos = 500_000_000_000L
+        val freshTime = nowNanos - 30_000_000_000L
+        val staleTime = nowNanos - MAX_LOCATION_FIX_AGE_NANOS
+
+        assertTrue(
+            shouldSeedLastLocation(
+                locationElapsedRealtimeNanos = freshTime,
+                nowElapsedRealtimeNanos = nowNanos,
+                hasAccuracy = true,
+                accuracyMeters = 50f,
+            ),
+        )
+        assertTrue(
+            shouldSeedLastLocation(
+                locationElapsedRealtimeNanos = freshTime,
+                nowElapsedRealtimeNanos = nowNanos,
+                hasAccuracy = true,
+                accuracyMeters = MAX_SEED_ACCURACY_METERS,
+            ),
+        )
+        assertFalse(
+            shouldSeedLastLocation(
+                locationElapsedRealtimeNanos = freshTime,
+                nowElapsedRealtimeNanos = nowNanos,
+                hasAccuracy = true,
+                accuracyMeters = MAX_SEED_ACCURACY_METERS + 1f,
+            ),
+        )
+        assertFalse(
+            shouldSeedLastLocation(
+                locationElapsedRealtimeNanos = freshTime,
+                nowElapsedRealtimeNanos = nowNanos,
+                hasAccuracy = false,
+                accuracyMeters = 10f,
+            ),
+        )
+        assertFalse(
+            shouldSeedLastLocation(
+                locationElapsedRealtimeNanos = staleTime,
+                nowElapsedRealtimeNanos = nowNanos,
+                hasAccuracy = true,
+                accuracyMeters = 10f,
+            ),
+        )
+    }
+
+    @Test
+    fun hasConsentForCurrentPartner_requiresMatchingNonBlankPartnerUid() {
+        assertFalse(hasConsentForCurrentPartner(consentShown = false, consentedPartnerUid = "bob", currentPartnerUid = "bob"))
+        assertFalse(hasConsentForCurrentPartner(consentShown = true, consentedPartnerUid = "bob", currentPartnerUid = null))
+        assertFalse(hasConsentForCurrentPartner(consentShown = true, consentedPartnerUid = "bob", currentPartnerUid = ""))
+        assertFalse(hasConsentForCurrentPartner(consentShown = true, consentedPartnerUid = "bob", currentPartnerUid = "charlie"))
+        assertTrue(hasConsentForCurrentPartner(consentShown = true, consentedPartnerUid = "bob", currentPartnerUid = "bob"))
     }
 }

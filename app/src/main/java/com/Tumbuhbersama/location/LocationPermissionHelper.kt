@@ -49,14 +49,27 @@ fun resolveLocationPermissionState(
     }
 }
 
+fun hasConsentForCurrentPartner(
+    consentShown: Boolean,
+    consentedPartnerUid: String,
+    currentPartnerUid: String?,
+): Boolean {
+    val cleanPartner = currentPartnerUid.orEmpty().trim()
+    if (!consentShown || cleanPartner.isEmpty()) return false
+    return consentedPartnerUid.trim() == cleanPartner
+}
+
 fun resolveLocationSharingStatus(
     enabled: Boolean,
     paused: Boolean,
     hasPermission: Boolean,
     locationServicesEnabled: Boolean,
+    hasPartner: Boolean = true,
+    hasConsentForPartner: Boolean = true,
 ): LocationSharingStatus = when {
     !enabled -> LocationSharingStatus.OFF
-    paused || !hasPermission || !locationServicesEnabled -> LocationSharingStatus.PAUSED
+    !hasPartner || !hasConsentForPartner || paused || !hasPermission || !locationServicesEnabled ->
+        LocationSharingStatus.PAUSED
     else -> LocationSharingStatus.ACTIVE
 }
 

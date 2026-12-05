@@ -89,11 +89,21 @@ class LocationDomainUnitTest {
     fun relativeTime_formatsIndonesianRelativeLabels() {
         val now = 1_700_000_000_000L
         assertEquals("baru saja", relativeTime(now - 25_000L, now))
-        assertEquals("baru saja", relativeTime(null, now))
         assertEquals("3 menit lalu", relativeTime(now - 3 * 60_000L, now))
         assertEquals("59 menit lalu", relativeTime(now - 59 * 60_000L, now))
         assertEquals("2 jam lalu", relativeTime(now - 2 * 3_600_000L, now))
         assertEquals("2 hari lalu", relativeTime(Timestamp(Date(now - 48 * 3_600_000L)), now))
+    }
+
+    @Test
+    fun relativeTime_and_isStale_agreeWhenUpdatedAtIsNullOrNonPositive() {
+        val now = 1_700_000_000_000L
+        assertEquals("waktu tidak diketahui", relativeTime(null, now))
+        assertEquals("waktu tidak diketahui", relativeTime(0L, now))
+        assertEquals("waktu tidak diketahui", relativeTime(-500L, now))
+        assertTrue(isStale(null, now))
+        assertTrue(isStale(0L, now))
+        assertTrue(isStale(-500L, now))
     }
 
     @Test
@@ -105,8 +115,6 @@ class LocationDomainUnitTest {
         assertFalse(isStale(now - fifteenMinutesMs, now))
         assertTrue(isStale(now - fifteenMinutesMs - 1L, now))
         assertTrue(isStale(Timestamp(Date(now - 20 * 60_000L)), now))
-        assertTrue(isStale(null, now))
-        assertTrue(isStale(0L, now))
     }
 
     @Test

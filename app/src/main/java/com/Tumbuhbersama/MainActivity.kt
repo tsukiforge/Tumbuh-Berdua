@@ -65,6 +65,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -269,18 +270,37 @@ private fun AuthenticatedNavHost(
     val app = remember(context) { context.applicationContext as TumbuhBerduaApp }
 
     // Move a session saved by an older build onto this account exactly once, so a different
-    // account signing in later on the same device never inherits this room.
+    // account signing in later on the same device never inherits this room. Afterwards verify the
+    // remembered room still exists and still includes this user; if not, delete any orphaned
+    // location doc before clearing the local room code.
     LaunchedEffect(currentUserId) {
         app.container.preferencesRepository.adoptLegacySession(currentUserId)
+        val rememberedCode = app.container.preferencesRepository.getRoomCodeOnce(currentUserId)
+        if (rememberedCode.isNotBlank()) {
+            when (app.container.roomRepository.checkRoomMembership(rememberedCode)) {
+                RoomRepository.RoomMembershipStatus.MissingOrNotMember -> {
+                    runCatching { app.container.locationRepositoryOrNull?.stopSharing(rememberedCode) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    app.container.preferencesRepository.clearRoomCode(currentUserId)
+                }
+                is RoomRepository.RoomMembershipStatus.Member,
+                RoomRepository.RoomMembershipStatus.UnknownError -> Unit
+            }
+        }
     }
 
     val savedRoomCode by app.container.preferencesRepository.roomCodeFlow(currentUserId)
         .collectAsStateWithLifecycle(initialValue = null)
 
-    DisposableEffect(currentUserId, savedRoomCode) {
-        app.container.locationSharingController.setSession(currentUserId, savedRoomCode)
+    LaunchedEffect(currentUserId, savedRoomCode) {
+        if (savedRoomCode.isNullOrBlank()) {
+            app.container.locationSharingController.setSession(currentUserId, "", null)
+        }
+    }
+
+    DisposableEffect(currentUserId) {
         onDispose {
-            app.container.locationSharingController.setSession("", "")
+            app.container.locationSharingController.setSession("", "", null)
         }
     }
 
@@ -406,6 +426,8 @@ private fun AuthenticatedNavHost(
                             preferencesRepository = application.container.preferencesRepository,
                             ambientAudioEngine = application.container.ambientAudioEngine,
                             chatMessagesHub = application.container.chatMessagesHub,
+                            locationRepository = application.container.locationRepositoryOrNull,
+                            locationSharingController = application.container.locationSharingController,
                         )
                     }
                 },

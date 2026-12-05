@@ -19,8 +19,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,12 +99,56 @@ class LocationSharingRobolectricTest {
                 override val lifecycle: Lifecycle get() = registry
             }
             AppForegroundTracker.onStart(owner)
-            controller.setSession("uid_1", "K7M9P2")
+            controller.setSession("uid_1", "K7M9P2", "partner_1")
             controller.onStart(owner)
             controller.onStop(owner)
             AppForegroundTracker.onStop(owner)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun setSession_pausesSharingAndEmitsNoticeWhenPartnerLeavesOrChanges() = runBlocking {
+        val prefs = UserPreferencesRepository(app)
+        val uid = "loc_ctrl_partner_test"
+        prefs.clearUserData(uid)
+        prefs.setLocationSharingEnabled(uid, true)
+        prefs.setLocationSharingPaused(uid, false)
+        prefs.setLocationConsentShown(uid, true)
+        prefs.setLocationConsentPartnerUid(uid, "partner_bob")
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val controller = LocationSharingController(
+                appContext = app,
+                preferencesRepository = prefs,
+                locationRepositoryProvider = { null },
+                scope = scope,
+            )
+            controller.setSession(uid, "K7M9P2", "partner_bob")
+            assertEquals("partner_bob", controller.partnerUidFlow.value)
+
+            // Partner leaves -> paused becomes true + one-time notice emitted
+            controller.setSession(uid, "K7M9P2", null)
+            delay(50)
+            assertEquals("", controller.partnerUidFlow.value)
+            assertTrue(prefs.getLocationSharingPausedOnce(uid))
+            assertNotNull(controller.oneTimeNotice.value)
+            controller.consumeOneTimeNotice()
+            assertNull(controller.oneTimeNotice.value)
+
+            // Re-enable active state with partner_bob, then swap directly to partner_charlie
+            prefs.setLocationSharingPaused(uid, false)
+            controller.setSession(uid, "K7M9P2", "partner_bob")
+            controller.setSession(uid, "K7M9P2", "partner_charlie")
+            delay(50)
+            assertEquals("partner_charlie", controller.partnerUidFlow.value)
+            assertTrue(prefs.getLocationSharingPausedOnce(uid))
+            assertNotNull(controller.oneTimeNotice.value)
+        } finally {
+            scope.cancel()
+            prefs.clearUserData(uid)
         }
     }
 }

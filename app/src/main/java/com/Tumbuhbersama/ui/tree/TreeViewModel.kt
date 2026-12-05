@@ -9,10 +9,12 @@ import com.Tumbuhbersama.config.StreakMilestone
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.ChatRepository
+import com.Tumbuhbersama.data.LocationRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.data.model.ChatSummarySnapshot
 import com.Tumbuhbersama.data.model.Room
+import com.Tumbuhbersama.location.LocationSharingController
 import com.Tumbuhbersama.ui.components.StreakCelebrationEvent
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -109,6 +111,8 @@ class TreeViewModel(
     private val preferencesRepository: UserPreferencesRepository,
     private val ambientAudioEngine: MorningAmbientAudioEngine,
     private val chatMessagesHub: ChatMessagesHub = ChatMessagesHub(chatRepository),
+    private val locationRepository: LocationRepository? = null,
+    private val locationSharingController: LocationSharingController? = null,
 ) : ViewModel() {
 
     private val _currentTime = MutableStateFlow(LocalTime.now())
@@ -263,12 +267,23 @@ class TreeViewModel(
         viewModelScope.launch {
             roomFlow.collect { state ->
                 if (state is RoomUiState.Missing || state is RoomUiState.NotMember) {
-                    // The remembered code no longer belongs to this account: drop it so the next
-                    // launch opens the home screen instead of retrying this room forever.
+                    // Best-effort delete any location doc in the orphaned room before dropping the code.
+                    runCatching { locationRepository?.stopSharing(roomCode) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    locationSharingController?.setSession(currentUserId, "", null)
+                    locationSharingController?.resetWriteCursor()
                     preferencesRepository.clearRoomCode(currentUserId)
                 }
                 if (state is RoomUiState.Ready) {
                     val room = state.room
+                    val partnerUid = room.memberUids
+                        .takeIf { it.size == 2 }
+                        ?.firstOrNull { it != currentUserId }
+                    locationSharingController?.setSession(
+                        uid = currentUserId,
+                        roomCode = room.roomCode.ifBlank { roomCode },
+                        partnerUid = partnerUid,
+                    )
                     val today = LocalDate.now()
                     val nowTime = LocalTime.now()
                     val stage = TreeConfig.stageForExp(room.totalExp)
@@ -470,6 +485,10 @@ class TreeViewModel(
 
     fun clearMissingRoom() {
         viewModelScope.launch {
+            runCatching { locationRepository?.stopSharing(roomCode) }
+                .onFailure { if (it is CancellationException) throw it }
+            locationSharingController?.setSession(currentUserId, "", null)
+            locationSharingController?.resetWriteCursor()
             preferencesRepository.clearRoomCode(currentUserId)
         }
     }

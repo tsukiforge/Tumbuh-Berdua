@@ -310,9 +310,11 @@ service cloud.firestore {
         allow get, list: if isSignedIn() &&
                            isValidRoomCode(roomCode) &&
                            roomExists(roomCode) &&
-                           request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberUids;
+                           request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberUids &&
+                           get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberUids.size() == 2;
 
         allow create, update: if isRoomMember(roomCode) &&
+                                 roomDoc(roomCode).data.memberUids.size() == 2 &&
                                  locationUid == request.auth.uid &&
                                  isValidLocation(request.resource.data, locationUid);
 

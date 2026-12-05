@@ -96,6 +96,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.location.LOCATION_RUNTIME_PERMISSIONS
 import com.Tumbuhbersama.location.LocationPermissionState
@@ -230,13 +231,27 @@ fun SettingsScreen(
         }
     }
 
+    LaunchedEffect(state.locationOneTimeNotice, lifecycleOwner) {
+        val notice = state.locationOneTimeNotice
+        if (!notice.isNullOrBlank()) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                snackbarHostState.showSnackbar(notice)
+                viewModel.consumeLocationOneTimeNotice()
+            }
+        }
+    }
+
     if (showLocationConsentDialog) {
         LocationConsentDialog(
             onDismiss = { showLocationConsentDialog = false },
             onAgree = {
                 showLocationConsentDialog = false
-                viewModel.markLocationConsentAgreed(context)
-                startLocationEnableFlow()
+                if (state.partnerUid.isBlank()) {
+                    viewModel.reportStatus("Menunggu pasangan bergabung di ruangan sebelum membagikan lokasi.")
+                } else {
+                    viewModel.markLocationConsentAgreed(context, state.partnerUid)
+                    startLocationEnableFlow()
+                }
             },
         )
     }
@@ -624,6 +639,8 @@ fun SettingsScreen(
                 // Foreground-only Location Sharing Card ("Berbagi Lokasi")
                 LocationSharingCard(
                     roomCode = state.roomCode,
+                    hasPartner = state.partnerUid.isNotBlank(),
+                    hasConsentForPartner = state.hasPartnerConsent,
                     isBusy = state.isBusy,
                     sharingEnabled = state.locationSharingEnabled,
                     sharingPaused = state.locationSharingPaused,
@@ -633,7 +650,9 @@ fun SettingsScreen(
                     status = state.locationSharingStatus,
                     onSwitchChanged = { checked ->
                         if (checked) {
-                            if (!state.locationConsentShown) {
+                            if (state.partnerUid.isBlank()) {
+                                viewModel.reportStatus("Menunggu pasangan bergabung di ruangan sebelum membagikan lokasi.")
+                            } else if (!state.hasPartnerConsent) {
                                 showLocationConsentDialog = true
                             } else {
                                 startLocationEnableFlow()
@@ -643,10 +662,24 @@ fun SettingsScreen(
                         }
                     },
                     onSelectPrecision = viewModel::selectLocationPrecision,
-                    onTogglePause = { viewModel.toggleLocationPause(context) },
+                    onTogglePause = {
+                        if (state.locationSharingPaused) {
+                            if (state.partnerUid.isBlank()) {
+                                viewModel.reportStatus("Menunggu pasangan bergabung di ruangan sebelum melanjutkan.")
+                            } else if (!state.hasPartnerConsent) {
+                                showLocationConsentDialog = true
+                            } else {
+                                viewModel.toggleLocationPause(context)
+                            }
+                        } else {
+                            viewModel.toggleLocationPause(context)
+                        }
+                    },
                     onStopAndDelete = viewModel::disableLocationSharingAndDelete,
                     onRequestPermissionOrConsent = {
-                        if (!state.locationConsentShown) {
+                        if (state.partnerUid.isBlank()) {
+                            viewModel.reportStatus("Menunggu pasangan bergabung di ruangan sebelum membagikan lokasi.")
+                        } else if (!state.hasPartnerConsent) {
                             showLocationConsentDialog = true
                         } else {
                             startLocationEnableFlow()

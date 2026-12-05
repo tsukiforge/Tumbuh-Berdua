@@ -69,6 +69,44 @@ class RoomRepository(
         )
     }
 
+    sealed interface RoomMembershipStatus {
+        data class Member(val room: Room) : RoomMembershipStatus
+        data object MissingOrNotMember : RoomMembershipStatus
+        data object UnknownError : RoomMembershipStatus
+    }
+
+    suspend fun checkRoomMembership(roomCode: String): RoomMembershipStatus {
+        val normalized = roomCode.trim().uppercase()
+        if (!normalized.matches(ROOM_CODE_REGEX)) return RoomMembershipStatus.MissingOrNotMember
+        val uid = auth.currentUser?.uid ?: return RoomMembershipStatus.UnknownError
+        val docRef = db.collection("rooms").document(normalized)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                RoomMembershipStatus.MissingOrNotMember
+            } else {
+                val room = snap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (room != null && uid in room.memberUids) {
+                    RoomMembershipStatus.Member(room)
+                } else {
+                    RoomMembershipStatus.MissingOrNotMember
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                RoomMembershipStatus.MissingOrNotMember
+            } else {
+                handleFirestoreError(e, OperationType.GET, docRef.path)
+                RoomMembershipStatus.UnknownError
+            }
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            RoomMembershipStatus.UnknownError
+        }
+    }
+
     suspend fun getRoomOnce(roomCode: String): Room? {
         val normalized = roomCode.trim().uppercase()
         if (!normalized.matches(ROOM_CODE_REGEX)) return null
