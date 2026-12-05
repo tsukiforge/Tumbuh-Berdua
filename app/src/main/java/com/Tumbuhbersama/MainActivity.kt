@@ -90,6 +90,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         runCatching { WidgetRefreshScheduler.schedule(this) }
+        runCatching {
+            (application as? TumbuhBerduaApp)?.container?.locationSharingController?.refreshEnvironmentState()
+        }
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             refreshWidgetNow(this@MainActivity)
         }
@@ -274,6 +277,13 @@ private fun AuthenticatedNavHost(
     val savedRoomCode by app.container.preferencesRepository.roomCodeFlow(currentUserId)
         .collectAsStateWithLifecycle(initialValue = null)
 
+    DisposableEffect(currentUserId, savedRoomCode) {
+        app.container.locationSharingController.setSession(currentUserId, savedRoomCode)
+        onDispose {
+            app.container.locationSharingController.setSession("", "")
+        }
+    }
+
     val isChatVisible by ChatVisibilityTracker.isChatVisible.collectAsStateWithLifecycle()
     LaunchedEffect(isChatVisible) {
         if (isChatVisible) {
@@ -457,6 +467,8 @@ private fun AuthenticatedNavHost(
                             preferencesRepository = application.container.preferencesRepository,
                             reminderScheduler = application.container.reminderScheduler,
                             ambientAudioEngine = application.container.ambientAudioEngine,
+                            locationRepository = application.container.locationRepositoryOrNull,
+                            locationSharingController = application.container.locationSharingController,
                         )
                     }
                 },

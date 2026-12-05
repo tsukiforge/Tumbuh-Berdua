@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
@@ -89,6 +90,10 @@ import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.data.model.ChatSummarySnapshot
 import com.Tumbuhbersama.data.model.JournalEntry
 import com.Tumbuhbersama.data.model.Room
+import com.Tumbuhbersama.location.LocationSharingStatus
+import com.Tumbuhbersama.location.hasAnyLocationPermission
+import com.Tumbuhbersama.location.isLocationServicesEnabled
+import com.Tumbuhbersama.location.resolveLocationSharingStatus
 import com.Tumbuhbersama.notifications.NotificationPermissionState
 import com.Tumbuhbersama.notifications.computeNotificationPermissionState
 import com.Tumbuhbersama.ui.components.AnonymousUpgradeBanner
@@ -125,6 +130,23 @@ fun TreeScreen(
         (context.applicationContext as? TumbuhBerduaApp)?.container?.preferencesRepository
             ?: UserPreferencesRepository(context.applicationContext)
     }
+
+    val locationSharingEnabled by prefsRepository.locationSharingEnabledFlow(state.currentUserId)
+        .collectAsStateWithLifecycle(initialValue = false)
+    val locationSharingPaused by prefsRepository.locationSharingPausedFlow(state.currentUserId)
+        .collectAsStateWithLifecycle(initialValue = false)
+    var hasLocationPermission by remember(context) {
+        mutableStateOf(hasAnyLocationPermission(context))
+    }
+    var locationServicesOn by remember(context) {
+        mutableStateOf(isLocationServicesEnabled(context))
+    }
+    val isLocationSharingActive = resolveLocationSharingStatus(
+        enabled = locationSharingEnabled,
+        paused = locationSharingPaused,
+        hasPermission = hasLocationPermission,
+        locationServicesEnabled = locationServicesOn,
+    ) == LocationSharingStatus.ACTIVE
 
     // Request Android 13+ notification permission gently at most once when CanAsk,
     // and track the persisted DataStore flag so permanent denial is respected.
@@ -165,6 +187,12 @@ fun TreeScreen(
                 Lifecycle.Event.ON_STOP -> ambiencePlayer.pause()
                 Lifecycle.Event.ON_START -> ambiencePlayer.resume()
                 Lifecycle.Event.ON_RESUME -> {
+                    hasLocationPermission = hasAnyLocationPermission(context)
+                    locationServicesOn = isLocationServicesEnabled(context)
+                    (context.applicationContext as? TumbuhBerduaApp)
+                        ?.container
+                        ?.locationSharingController
+                        ?.refreshEnvironmentState()
                     scope.launch {
                         val hasAskedBefore = prefsRepository.getNotifPermissionAskedOnce()
                         computeNotificationPermissionState(context, hasAskedBefore)
@@ -272,6 +300,7 @@ fun TreeScreen(
                             ambientSoundEnabled = state.ambientSoundEnabled,
                             ambientWeather = state.ambientWeather,
                             chatSummary = state.chatSummary,
+                            isLocationSharingActive = isLocationSharingActive,
                             journalDraft = journalDraft,
                             onJournalDraftChange = { input ->
                                 journalDraft = input.take(RoomRepository.MAX_JOURNAL_CHARS)
@@ -332,6 +361,7 @@ private fun TreeMainContent(
     ambientSoundEnabled: Boolean,
     ambientWeather: AmbientWeather,
     chatSummary: ChatSummarySnapshot,
+    isLocationSharingActive: Boolean,
     journalDraft: String,
     onJournalDraftChange: (String) -> Unit,
     onCopyCode: (String) -> Unit,
@@ -472,6 +502,36 @@ private fun TreeMainContent(
                         imageVector = Icons.Rounded.Settings,
                         contentDescription = "Pengaturan",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = isLocationSharingActive) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onOpenSettings)
+                    .testTag("tree_location_sharing_chip"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocationOn,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Lokasimu dibagikan",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
             }

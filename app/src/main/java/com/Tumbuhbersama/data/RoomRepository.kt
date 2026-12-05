@@ -5,6 +5,7 @@ import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.data.model.ChatConstants
 import com.Tumbuhbersama.data.model.JournalEntry
+import com.Tumbuhbersama.data.model.LocationConstants
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.createFirestore
 import com.google.firebase.Firebase
@@ -337,8 +338,13 @@ class RoomRepository(
             val uid = requireUserId()
             val preSnap = docRef.get().await()
             val preRoom = preSnap.toObject(Room::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            if (preSnap.exists() && preRoom != null && uid in preRoom.memberUids && preRoom.memberUids.size <= 1) {
-                deleteRoomMessagesIfPresent(code)
+            if (preSnap.exists() && preRoom != null && uid in preRoom.memberUids) {
+                if (preRoom.memberUids.size <= 1) {
+                    deleteRoomMessagesIfPresent(code)
+                    deleteRoomLocationsIfPresent(code, uid)
+                } else {
+                    deleteMyLocationIfPresent(code, uid)
+                }
             }
             db.runTransaction { tx ->
                 val snap = tx.get(docRef)
@@ -404,8 +410,10 @@ class RoomRepository(
                 if (uid !in room.memberUids) return@forEach
                 if (room.memberUids.size <= 1) {
                     deleteRoomMessagesIfPresent(doc.id)
+                    deleteRoomLocationsIfPresent(doc.id, uid)
                     doc.reference.delete().await()
                 } else {
+                    deleteMyLocationIfPresent(doc.id, uid)
                     val remainingUids = room.memberUids.filter { it != uid }
                     doc.reference.update(
                         mapOf(
@@ -422,6 +430,35 @@ class RoomRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, ROOMS_COLLECTION)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun deleteMyLocationIfPresent(roomCode: String, uid: String) {
+        db.collection(ROOMS_COLLECTION)
+            .document(roomCode)
+            .collection(LocationConstants.LOCATIONS_SUBCOLLECTION)
+            .document(uid)
+            .delete()
+            .await()
+    }
+
+    private suspend fun deleteRoomLocationsIfPresent(roomCode: String, currentUid: String) {
+        val locationsRef = db.collection(ROOMS_COLLECTION)
+            .document(roomCode)
+            .collection(LocationConstants.LOCATIONS_SUBCOLLECTION)
+        deleteMyLocationIfPresent(roomCode, currentUid)
+        val snap = runCatching { locationsRef.limit(50L).get().await() }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return
+        snap.documents.forEach { locationDoc ->
+            if (locationDoc.id == currentUid) return@forEach
+            try {
+                locationDoc.reference.delete().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Only the owner of a location doc may delete it under Firestore security rules.
+            }
         }
     }
 

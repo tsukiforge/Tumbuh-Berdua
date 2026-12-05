@@ -97,6 +97,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.Tumbuhbersama.config.AmbientWeather
+import com.Tumbuhbersama.location.LOCATION_RUNTIME_PERMISSIONS
+import com.Tumbuhbersama.location.LocationPermissionState
+import com.Tumbuhbersama.location.computeLocationPermissionState
+import com.Tumbuhbersama.location.hasAnyLocationPermission
+import com.Tumbuhbersama.location.isLocationServicesEnabled
+import com.Tumbuhbersama.location.openAppDetailsSettings
+import com.Tumbuhbersama.location.openLocationSettings
 import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
 import com.Tumbuhbersama.notifications.ReminderSlot
 import com.Tumbuhbersama.notifications.dndModeLabel
@@ -130,6 +137,8 @@ fun SettingsScreen(
     var nicknameDraft by rememberSaveable { mutableStateOf("") }
     var nickInitialized by rememberSaveable { mutableStateOf(false) }
     var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var showLocationConsentDialog by rememberSaveable { mutableStateOf(false) }
+    var showLocationServicesDialog by rememberSaveable { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val openExternalLink: (String) -> Unit = { url ->
         runCatching {
@@ -141,6 +150,53 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ ->
         viewModel.markNotificationPermissionAsked(context)
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { _ ->
+        viewModel.markLocationPermissionAsked(context)
+        if (hasAnyLocationPermission(context)) {
+            viewModel.enableLocationSharing(context)
+            if (!isLocationServicesEnabled(context)) {
+                showLocationServicesDialog = true
+            }
+        } else {
+            val nextPermState = computeLocationPermissionState(context, hasAskedBefore = true)
+            if (nextPermState == LocationPermissionState.PermanentlyDenied) {
+                viewModel.reportStatus(
+                    "Izin lokasi ditolak permanen. Buka Pengaturan Aplikasi untuk mengaktifkannya.",
+                )
+            } else {
+                viewModel.reportStatus(
+                    "Izin lokasi diperlukan untuk membagikan posisimu ke pasangan.",
+                )
+            }
+        }
+    }
+
+    val startLocationEnableFlow: () -> Unit = {
+        val currentPermState = computeLocationPermissionState(
+            context = context,
+            hasAskedBefore = state.locationPermissionAsked,
+        )
+        when (currentPermState) {
+            LocationPermissionState.Granted -> {
+                viewModel.enableLocationSharing(context)
+                if (!isLocationServicesEnabled(context)) {
+                    showLocationServicesDialog = true
+                }
+            }
+            LocationPermissionState.CanAsk -> {
+                viewModel.markLocationPermissionAsked(context)
+                locationPermissionLauncher.launch(LOCATION_RUNTIME_PERMISSIONS)
+            }
+            LocationPermissionState.PermanentlyDenied -> {
+                viewModel.reportStatus(
+                    "Izin lokasi ditolak permanen. Ketuk 'Buka Pengaturan Aplikasi' di kartu Berbagi Lokasi.",
+                )
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -172,6 +228,27 @@ fun SettingsScreen(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
         }
+    }
+
+    if (showLocationConsentDialog) {
+        LocationConsentDialog(
+            onDismiss = { showLocationConsentDialog = false },
+            onAgree = {
+                showLocationConsentDialog = false
+                viewModel.markLocationConsentAgreed(context)
+                startLocationEnableFlow()
+            },
+        )
+    }
+
+    if (showLocationServicesDialog) {
+        LocationServicesOffDialog(
+            onDismiss = { showLocationServicesDialog = false },
+            onOpenLocationSettings = {
+                showLocationServicesDialog = false
+                openLocationSettings(context)
+            },
+        )
     }
 
     if (showDeleteAccountDialog) {
@@ -543,6 +620,41 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                // Foreground-only Location Sharing Card ("Berbagi Lokasi")
+                LocationSharingCard(
+                    roomCode = state.roomCode,
+                    isBusy = state.isBusy,
+                    sharingEnabled = state.locationSharingEnabled,
+                    sharingPaused = state.locationSharingPaused,
+                    precision = state.locationPrecision,
+                    permissionState = state.locationPermissionState,
+                    locationServicesEnabled = state.locationServicesEnabled,
+                    status = state.locationSharingStatus,
+                    onSwitchChanged = { checked ->
+                        if (checked) {
+                            if (!state.locationConsentShown) {
+                                showLocationConsentDialog = true
+                            } else {
+                                startLocationEnableFlow()
+                            }
+                        } else {
+                            viewModel.disableLocationSharingAndDelete()
+                        }
+                    },
+                    onSelectPrecision = viewModel::selectLocationPrecision,
+                    onTogglePause = { viewModel.toggleLocationPause(context) },
+                    onStopAndDelete = viewModel::disableLocationSharingAndDelete,
+                    onRequestPermissionOrConsent = {
+                        if (!state.locationConsentShown) {
+                            showLocationConsentDialog = true
+                        } else {
+                            startLocationEnableFlow()
+                        }
+                    },
+                    onOpenAppSettings = { openAppDetailsSettings(context) },
+                    onOpenLocationSettings = { openLocationSettings(context) },
+                )
 
                 // Battery optimization advice for Xiaomi / Oppo / Vivo / Realme
                 Surface(

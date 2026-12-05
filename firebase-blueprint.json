@@ -168,6 +168,46 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedLocation": {
+      "title": "SharedLocation",
+      "description": "Latest opt-in shared location point for a member inside a couple room (no history)",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the member sharing this location"
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in decimal degrees (-90 to 90)"
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude in decimal degrees (-180 to 180)"
+        },
+        "accuracyM": {
+          "type": "number",
+          "description": "Reported location accuracy in meters (0 to 5000)"
+        },
+        "precision": {
+          "type": "string",
+          "description": "Sharing precision mode: 'exact' or 'approx'"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest location update (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "uid",
+        "lat",
+        "lng",
+        "accuracyM",
+        "precision",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -182,6 +222,12 @@
         "$ref": "#/entities/CoupleMessage"
       },
       "description": "Private couple chat messages strictly isolated to the current members of /rooms/{roomCode}."
+    },
+    "/rooms/{roomCode}/locations/{uid}": {
+      "schema": {
+        "$ref": "#/entities/SharedLocation"
+      },
+      "description": "Latest shared location document per room member; only the owner can write or delete, and only room members can read."
     }
   }
 }

@@ -362,3 +362,122 @@ test("Couple chat messages: strict room-member isolation, validation, read recei
   await assertFails(aliceDb.collection("rooms").doc(ROOM_CODE).collection("messages").get());
 });
 
+function createLocationPayload(db, uid, lat, lng, accuracyM = 18.5, precision = "exact") {
+  return {
+    uid,
+    lat,
+    lng,
+    accuracyM,
+    precision,
+    updatedAt: db.app.firebase.firestore.FieldValue.serverTimestamp(),
+  };
+}
+
+test("Location sharing: member write/read, non-member denied, no cross-user write, range checks, owner delete", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  const created = new Date(Date.now() - 10000);
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_CODE).set(createRoomPayload(ALICE_UID, "Rani", created))
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_CODE).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      [`members.${BOB_UID}`]: {
+        uid: BOB_UID,
+        nickname: "Bima",
+        avatarColorIndex: 1,
+        lastWakeDate: "",
+      },
+      updatedAt: new Date(Date.now() - 8000),
+    })
+  );
+
+  const aliceLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
+  const aliceLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID);
+  const bobLocAsAlice = aliceDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
+  const bobLocAsBob = bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(BOB_UID);
+  const charlieLocations = charlieDb.collection("rooms").doc(ROOM_CODE).collection("locations");
+
+  // 1. Member can create/update own location and read partner's location
+  await assertSucceeds(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2088, 106.8456, 15.0, "exact"))
+  );
+  await assertSucceeds(aliceLocAsBob.get());
+  await assertSucceeds(bobDb.collection("rooms").doc(ROOM_CODE).collection("locations").get());
+
+  await assertSucceeds(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.21, 106.847, 500, "approx"))
+  );
+  await assertSucceeds(
+    bobLocAsBob.set(createLocationPayload(bobDb, BOB_UID, -6.9175, 107.6191, 22, "exact"))
+  );
+  await assertSucceeds(bobLocAsAlice.get());
+
+  // 2. Unauthenticated & non-member Charlie are denied read, list, write, delete
+  await assertFails(unauthDb.collection("rooms").doc(ROOM_CODE).collection("locations").doc(ALICE_UID).get());
+  await assertFails(charlieLocations.doc(ALICE_UID).get());
+  await assertFails(charlieLocations.get());
+  await assertFails(
+    charlieLocations.doc(CHARLIE_UID).set(createLocationPayload(charlieDb, CHARLIE_UID, -6.2, 106.8, 10, "exact"))
+  );
+  await assertFails(charlieLocations.doc(ALICE_UID).delete());
+
+  // 3. Writing someone else's document or spoofing uid field is denied
+  await assertFails(
+    bobLocAsAlice.set(createLocationPayload(aliceDb, BOB_UID, -6.2, 106.8, 10, "exact"))
+  );
+  await assertFails(
+    bobLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, BOB_UID, -6.2, 106.8, 10, "exact"))
+  );
+
+  // 4. Out-of-range coordinates, invalid accuracy, invalid precision, extra keys, and client timestamp denied
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -90.1, 106.8, 10, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, 90.01, 106.8, 10, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, -180.5, 10, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 180.1, 10, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, -1, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 5001, "exact"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "city"))
+  );
+  await assertFails(
+    aliceLocAsAlice.set({
+      ...createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact"),
+      history: [],
+    })
+  );
+  await assertFails(
+    aliceLocAsAlice.set({
+      uid: ALICE_UID,
+      lat: -6.2,
+      lng: 106.8,
+      accuracyM: 10,
+      precision: "exact",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 5. Partner cannot delete owner's document, but owner can delete own document
+  await assertFails(aliceLocAsBob.delete());
+  await assertSucceeds(aliceLocAsAlice.delete());
+});
+

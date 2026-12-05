@@ -270,6 +270,56 @@ service cloud.firestore {
         allow delete: if isRoomMember(roomCode) &&
                          roomDoc(roomCode).data.memberUids.size() == 1;
       }
+
+      function isValidLocation(data, locationUid) {
+        return data.keys().hasOnly([
+                 'uid',
+                 'lat',
+                 'lng',
+                 'accuracyM',
+                 'precision',
+                 'updatedAt'
+               ]) &&
+               data.keys().hasAll([
+                 'uid',
+                 'lat',
+                 'lng',
+                 'accuracyM',
+                 'precision',
+                 'updatedAt'
+               ]) &&
+               data.uid is string &&
+               data.uid == request.auth.uid &&
+               data.uid == locationUid &&
+               data.lat is number &&
+               data.lat >= -90 &&
+               data.lat <= 90 &&
+               data.lng is number &&
+               data.lng >= -180 &&
+               data.lng <= 180 &&
+               data.accuracyM is number &&
+               data.accuracyM >= 0 &&
+               data.accuracyM <= 5000 &&
+               data.precision is string &&
+               data.precision in ['exact', 'approx'] &&
+               data.updatedAt is timestamp &&
+               data.updatedAt == request.time;
+      }
+
+      match /locations/{locationUid} {
+        allow get, list: if isSignedIn() &&
+                           isValidRoomCode(roomCode) &&
+                           roomExists(roomCode) &&
+                           request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomCode)).data.memberUids;
+
+        allow create, update: if isRoomMember(roomCode) &&
+                                 locationUid == request.auth.uid &&
+                                 isValidLocation(request.resource.data, locationUid);
+
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         locationUid == request.auth.uid;
+      }
     }
   }
 }

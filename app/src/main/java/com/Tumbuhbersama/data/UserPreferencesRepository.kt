@@ -11,9 +11,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.Tumbuhbersama.config.AmbientWeather
+import com.Tumbuhbersama.data.model.LocationPrecision
 import com.Tumbuhbersama.notifications.ReminderSlot
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "tumbuh_berdua_prefs")
@@ -33,6 +35,7 @@ class UserPreferencesRepository(private val context: Context) {
         val AMBIENT_SOUND_ENABLED = booleanPreferencesKey("ambient_sound_enabled")
         val AMBIENT_WEATHER = stringPreferencesKey("ambient_weather")
         val NOTIF_PERMISSION_ASKED = booleanPreferencesKey("notif_permission_asked")
+        val LOCATION_PERMISSION_ASKED = booleanPreferencesKey("location_permission_asked")
         val LAST_REMINDER_WORKER_AT = longPreferencesKey("last_reminder_worker_run_at")
         val LAST_REMINDER_WORKER_DECISION = stringPreferencesKey("last_reminder_worker_decision")
 
@@ -52,6 +55,10 @@ class UserPreferencesRepository(private val context: Context) {
         fun daysTogether(uid: String) = longPreferencesKey("cached_days_together_$uid")
         fun lastSeenStreak(uid: String) = longPreferencesKey("last_seen_streak_$uid")
         fun lastChatNotifiedAt(uid: String) = longPreferencesKey("last_chat_notified_at_$uid")
+        fun locationSharingEnabled(uid: String) = booleanPreferencesKey("location_sharing_enabled_$uid")
+        fun locationSharingPaused(uid: String) = booleanPreferencesKey("location_sharing_paused_$uid")
+        fun locationPrecision(uid: String) = stringPreferencesKey("location_precision_$uid")
+        fun locationConsentShown(uid: String) = booleanPreferencesKey("location_consent_shown_$uid")
     }
 
     fun roomCodeFlow(uid: String): Flow<String> = context.dataStore.data.map { prefs ->
@@ -98,6 +105,10 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[Keys.NOTIF_PERMISSION_ASKED] ?: false
     }
 
+    val locationPermissionAskedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.LOCATION_PERMISSION_ASKED] ?: false
+    }
+
     val lastReminderWorkerRunFlow: Flow<Pair<Long, String>> = context.dataStore.data.map { prefs ->
         val at = prefs[Keys.LAST_REMINDER_WORKER_AT] ?: 0L
         val decision = prefs[Keys.LAST_REMINDER_WORKER_DECISION].orEmpty()
@@ -108,15 +119,73 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[Keys.lastChatNotifiedAt(uid)] ?: 0L
     }
 
+    fun locationSharingEnabledFlow(uid: String): Flow<Boolean> =
+        if (uid.isBlank()) {
+            flowOf(false)
+        } else {
+            context.dataStore.data.map { prefs ->
+                prefs[Keys.locationSharingEnabled(uid)] ?: false
+            }
+        }
+
+    fun locationSharingPausedFlow(uid: String): Flow<Boolean> =
+        if (uid.isBlank()) {
+            flowOf(false)
+        } else {
+            context.dataStore.data.map { prefs ->
+                prefs[Keys.locationSharingPaused(uid)] ?: false
+            }
+        }
+
+    fun locationPrecisionFlow(uid: String): Flow<LocationPrecision> =
+        if (uid.isBlank()) {
+            flowOf(LocationPrecision.EXACT)
+        } else {
+            context.dataStore.data.map { prefs ->
+                LocationPrecision.fromId(prefs[Keys.locationPrecision(uid)])
+            }
+        }
+
+    fun locationConsentShownFlow(uid: String): Flow<Boolean> =
+        if (uid.isBlank()) {
+            flowOf(false)
+        } else {
+            context.dataStore.data.map { prefs ->
+                prefs[Keys.locationConsentShown(uid)] ?: false
+            }
+        }
+
     suspend fun getRoomCodeOnce(uid: String): String = roomCodeFlow(uid).first()
 
     suspend fun getNicknameOnce(uid: String): String = nicknameFlow(uid).first()
 
     suspend fun getNotifPermissionAskedOnce(): Boolean = notifPermissionAskedFlow.first()
 
+    suspend fun getLocationPermissionAskedOnce(): Boolean = locationPermissionAskedFlow.first()
+
     suspend fun getLastChatNotifiedAtOnce(uid: String): Long {
         if (uid.isBlank()) return 0L
         return lastChatNotifiedAtFlow(uid).first()
+    }
+
+    suspend fun getLocationSharingEnabledOnce(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return locationSharingEnabledFlow(uid).first()
+    }
+
+    suspend fun getLocationSharingPausedOnce(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return locationSharingPausedFlow(uid).first()
+    }
+
+    suspend fun getLocationPrecisionOnce(uid: String): LocationPrecision {
+        if (uid.isBlank()) return LocationPrecision.EXACT
+        return locationPrecisionFlow(uid).first()
+    }
+
+    suspend fun getLocationConsentShownOnce(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return locationConsentShownFlow(uid).first()
     }
 
     suspend fun getLastReminderWorkerRunOnce(): Pair<Long, String> = lastReminderWorkerRunFlow.first()
@@ -182,6 +251,8 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.lastKnownStage(uid))
             prefs.remove(Keys.lastMilestone(uid))
             prefs.remove(Keys.lastSeenStreak(uid))
+            prefs.remove(Keys.locationSharingEnabled(uid))
+            prefs.remove(Keys.locationSharingPaused(uid))
         }
     }
 
@@ -239,6 +310,12 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLocationPermissionAsked(asked: Boolean = true) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LOCATION_PERMISSION_ASKED] = asked
+        }
+    }
+
     suspend fun saveLastChatNotifiedAt(uid: String, timestampMillis: Long) {
         if (uid.isBlank()) return
         context.dataStore.edit { prefs ->
@@ -268,6 +345,34 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLocationSharingEnabled(uid: String, enabled: Boolean) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.locationSharingEnabled(uid)] = enabled
+        }
+    }
+
+    suspend fun setLocationSharingPaused(uid: String, paused: Boolean) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.locationSharingPaused(uid)] = paused
+        }
+    }
+
+    suspend fun setLocationPrecision(uid: String, precision: LocationPrecision) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.locationPrecision(uid)] = precision.id
+        }
+    }
+
+    suspend fun setLocationConsentShown(uid: String, shown: Boolean = true) {
+        if (uid.isBlank()) return
+        context.dataStore.edit { prefs ->
+            prefs[Keys.locationConsentShown(uid)] = shown
+        }
+    }
+
     /** Removes every preference that belongs to [uid], used when the account is deleted. */
     suspend fun clearUserData(uid: String) {
         if (uid.isBlank()) return
@@ -280,6 +385,10 @@ class UserPreferencesRepository(private val context: Context) {
             prefs.remove(Keys.daysTogether(uid))
             prefs.remove(Keys.lastSeenStreak(uid))
             prefs.remove(Keys.lastChatNotifiedAt(uid))
+            prefs.remove(Keys.locationSharingEnabled(uid))
+            prefs.remove(Keys.locationSharingPaused(uid))
+            prefs.remove(Keys.locationPrecision(uid))
+            prefs.remove(Keys.locationConsentShown(uid))
         }
     }
 }

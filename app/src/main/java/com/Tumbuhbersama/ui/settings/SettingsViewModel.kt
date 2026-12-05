@@ -7,8 +7,17 @@ import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
 import com.Tumbuhbersama.config.AmbientWeather
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
+import com.Tumbuhbersama.data.LocationRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.data.model.LocationPrecision
+import com.Tumbuhbersama.location.LocationPermissionState
+import com.Tumbuhbersama.location.LocationSharingController
+import com.Tumbuhbersama.location.LocationSharingStatus
+import com.Tumbuhbersama.location.computeLocationPermissionState
+import com.Tumbuhbersama.location.hasAnyLocationPermission
+import com.Tumbuhbersama.location.isLocationServicesEnabled
+import com.Tumbuhbersama.location.resolveLocationSharingStatus
 import com.Tumbuhbersama.notifications.ChatNotificationManager
 import com.Tumbuhbersama.notifications.NotificationDiagnosticsSnapshot
 import com.Tumbuhbersama.notifications.NotificationDispatcher
@@ -35,6 +44,14 @@ data class SettingsUiState(
     val isDeletingAccount: Boolean = false,
     val statusMessage: String? = null,
     val diagnostics: NotificationDiagnosticsSnapshot = NotificationDiagnosticsSnapshot(),
+    val locationSharingEnabled: Boolean = false,
+    val locationSharingPaused: Boolean = false,
+    val locationPrecision: LocationPrecision = LocationPrecision.EXACT,
+    val locationConsentShown: Boolean = false,
+    val locationPermissionAsked: Boolean = false,
+    val locationPermissionState: LocationPermissionState = LocationPermissionState.CanAsk,
+    val locationServicesEnabled: Boolean = true,
+    val locationSharingStatus: LocationSharingStatus = LocationSharingStatus.OFF,
 )
 
 class SettingsViewModel(
@@ -44,6 +61,8 @@ class SettingsViewModel(
     private val preferencesRepository: UserPreferencesRepository,
     private val reminderScheduler: ReminderScheduler,
     private val ambientAudioEngine: MorningAmbientAudioEngine,
+    private val locationRepository: LocationRepository? = null,
+    private val locationSharingController: LocationSharingController? = null,
 ) : ViewModel() {
 
     private val _isBusy = MutableStateFlow(false)
@@ -79,7 +98,48 @@ class SettingsViewModel(
         )
     }
 
-    val uiState: StateFlow<SettingsUiState> = combine(
+    private val locationPrefsFlow = combine(
+        preferencesRepository.locationSharingEnabledFlow(currentUserId),
+        preferencesRepository.locationSharingPausedFlow(currentUserId),
+        preferencesRepository.locationPrecisionFlow(currentUserId),
+        preferencesRepository.locationConsentShownFlow(currentUserId),
+        preferencesRepository.locationPermissionAskedFlow,
+    ) { enabled, paused, precision, consentShown, permissionAsked ->
+        LocationPrefsSnapshot(
+            enabled = enabled,
+            paused = paused,
+            precision = precision,
+            consentShown = consentShown,
+            permissionAsked = permissionAsked,
+        )
+    }
+
+    private val locationEnvironmentFlow = combine(
+        locationPrefsFlow,
+        _diagnosticsRefreshTick,
+    ) { locPrefs, _ ->
+        val effectiveContext = uiContextRef.get() ?: appContext
+        val permissionState = computeLocationPermissionState(
+            context = effectiveContext,
+            hasAskedBefore = locPrefs.permissionAsked,
+        )
+        val hasPermission = hasAnyLocationPermission(effectiveContext)
+        val servicesEnabled = isLocationServicesEnabled(effectiveContext)
+        val status = resolveLocationSharingStatus(
+            enabled = locPrefs.enabled,
+            paused = locPrefs.paused,
+            hasPermission = hasPermission,
+            locationServicesEnabled = servicesEnabled,
+        )
+        LocationStateSnapshot(
+            prefs = locPrefs,
+            permissionState = permissionState,
+            servicesEnabled = servicesEnabled,
+            status = status,
+        )
+    }
+
+    private val coreUiStateFlow = combine(
         prefsFlow,
         _isBusy,
         _isDeletingAccount,
@@ -97,6 +157,22 @@ class SettingsViewModel(
             statusMessage = status,
             diagnostics = diagnostics,
         )
+    }
+
+    val uiState: StateFlow<SettingsUiState> = combine(
+        coreUiStateFlow,
+        locationEnvironmentFlow,
+    ) { base, loc ->
+        base.copy(
+            locationSharingEnabled = loc.prefs.enabled,
+            locationSharingPaused = loc.prefs.paused,
+            locationPrecision = loc.prefs.precision,
+            locationConsentShown = loc.prefs.consentShown,
+            locationPermissionAsked = loc.prefs.permissionAsked,
+            locationPermissionState = loc.permissionState,
+            locationServicesEnabled = loc.servicesEnabled,
+            locationSharingStatus = loc.status,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
@@ -106,6 +182,7 @@ class SettingsViewModel(
     fun refreshDiagnostics(uiContext: Context = appContext) {
         uiContextRef = WeakReference(uiContext)
         _diagnosticsRefreshTick.value += 1
+        locationSharingController?.refreshEnvironmentState()
     }
 
     fun markNotificationPermissionAsked(uiContext: Context = appContext) {
@@ -113,6 +190,96 @@ class SettingsViewModel(
         viewModelScope.launch {
             preferencesRepository.setNotifPermissionAsked(true)
             _diagnosticsRefreshTick.value += 1
+        }
+    }
+
+    fun markLocationConsentAgreed(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        viewModelScope.launch {
+            preferencesRepository.setLocationConsentShown(currentUserId, true)
+            _diagnosticsRefreshTick.value += 1
+        }
+    }
+
+    fun markLocationPermissionAsked(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        viewModelScope.launch {
+            preferencesRepository.setLocationPermissionAsked(true)
+            _diagnosticsRefreshTick.value += 1
+            locationSharingController?.refreshEnvironmentState()
+        }
+    }
+
+    fun enableLocationSharing(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        viewModelScope.launch {
+            preferencesRepository.setLocationConsentShown(currentUserId, true)
+            preferencesRepository.setLocationSharingEnabled(currentUserId, true)
+            preferencesRepository.setLocationSharingPaused(currentUserId, false)
+            _diagnosticsRefreshTick.value += 1
+            locationSharingController?.refreshEnvironmentState()
+            _statusMessage.value = if (isLocationServicesEnabled(uiContext)) {
+                "Berbagi lokasi aktif saat aplikasi dibuka 📍"
+            } else {
+                "Berbagi lokasi diaktifkan, namun layanan lokasi perangkat sedang mati."
+            }
+        }
+    }
+
+    fun toggleLocationPause(uiContext: Context = appContext) {
+        uiContextRef = WeakReference(uiContext)
+        viewModelScope.launch {
+            if (!uiState.value.locationSharingEnabled) return@launch
+            val nextPaused = !uiState.value.locationSharingPaused
+            preferencesRepository.setLocationSharingPaused(currentUserId, nextPaused)
+            _diagnosticsRefreshTick.value += 1
+            locationSharingController?.refreshEnvironmentState()
+            _statusMessage.value = if (nextPaused) {
+                "Berbagi lokasi dijeda"
+            } else if (!hasAnyLocationPermission(uiContext)) {
+                "Izinkan akses lokasi agar berbagi dapat dilanjutkan."
+            } else if (!isLocationServicesEnabled(uiContext)) {
+                "Aktifkan layanan lokasi perangkat agar berbagi dapat dilanjutkan."
+            } else {
+                "Berbagi lokasi dilanjutkan 📍"
+            }
+        }
+    }
+
+    fun selectLocationPrecision(precision: LocationPrecision) {
+        viewModelScope.launch {
+            preferencesRepository.setLocationPrecision(currentUserId, precision)
+            locationSharingController?.resetWriteCursor()
+            locationSharingController?.refreshEnvironmentState()
+            _statusMessage.value = if (precision == LocationPrecision.APPROX) {
+                "Presisi lokasi: Perkiraan (±500 m)"
+            } else {
+                "Presisi lokasi: Tepat"
+            }
+        }
+    }
+
+    fun disableLocationSharingAndDelete() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            preferencesRepository.setLocationSharingEnabled(currentUserId, false)
+            preferencesRepository.setLocationSharingPaused(currentUserId, false)
+            locationSharingController?.resetWriteCursor()
+            locationSharingController?.refreshEnvironmentState()
+            val code = preferencesRepository.getRoomCodeOnce(currentUserId)
+            val deleteResult = if (code.isNotBlank() && locationRepository != null) {
+                locationRepository.stopSharing(code)
+            } else {
+                Result.success(Unit)
+            }
+            _isBusy.value = false
+            _diagnosticsRefreshTick.value += 1
+            _statusMessage.value = if (deleteResult.isSuccess) {
+                "Berbagi lokasi dimatikan & lokasimu dihapus"
+            } else {
+                deleteResult.exceptionOrNull()?.localizedMessage
+                    ?: "Berbagi lokasi dimatikan, tetapi gagal menghapus lokasi di server."
+            }
         }
     }
 
@@ -234,6 +401,8 @@ class SettingsViewModel(
             val code = preferencesRepository.getRoomCodeOnce(currentUserId)
             val result = roomRepository.deleteAccountData(knownRoomCode = code)
             if (result.isSuccess) {
+                locationSharingController?.setSession("", "")
+                locationSharingController?.resetWriteCursor()
                 ReminderSlot.entries.forEach { reminderScheduler.cancelSlot(it) }
                 WidgetRefreshScheduler.cancel(appContext)
                 ambientAudioEngine.releaseAll()
@@ -263,5 +432,20 @@ class SettingsViewModel(
         val enabledIds: Set<String>,
         val ambientEnabled: Boolean,
         val ambientWeather: AmbientWeather,
+    )
+
+    private data class LocationPrefsSnapshot(
+        val enabled: Boolean,
+        val paused: Boolean,
+        val precision: LocationPrecision,
+        val consentShown: Boolean,
+        val permissionAsked: Boolean,
+    )
+
+    private data class LocationStateSnapshot(
+        val prefs: LocationPrefsSnapshot,
+        val permissionState: LocationPermissionState,
+        val servicesEnabled: Boolean,
+        val status: LocationSharingStatus,
     )
 }

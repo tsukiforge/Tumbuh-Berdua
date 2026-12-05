@@ -5,8 +5,10 @@ import android.content.Context
 import com.Tumbuhbersama.audio.MorningAmbientAudioEngine
 import com.Tumbuhbersama.data.ChatMessagesHub
 import com.Tumbuhbersama.data.ChatRepository
+import com.Tumbuhbersama.data.LocationRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.location.LocationSharingController
 import com.Tumbuhbersama.notifications.AppForegroundTracker
 import com.Tumbuhbersama.notifications.ChatNotificationCoordinator
 import com.Tumbuhbersama.notifications.NotificationDispatcher
@@ -52,6 +54,20 @@ class AppContainer(application: Application) {
     }
     val chatMessagesHub: ChatMessagesHub
         get() = checkNotNull(chatMessagesHubOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val locationRepositoryOrNull: LocationRepository? by lazy {
+        firestoreOrNull?.let { LocationRepository(it) }
+    }
+    val locationRepository: LocationRepository
+        get() = checkNotNull(locationRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
+    private val locationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val locationSharingController: LocationSharingController by lazy {
+        LocationSharingController(
+            appContext = appContext,
+            preferencesRepository = preferencesRepository,
+            locationRepositoryProvider = { locationRepositoryOrNull },
+            scope = locationScope,
+        )
+    }
     val reminderScheduler: ReminderScheduler by lazy {
         ReminderScheduler(appContext)
     }
@@ -112,6 +128,7 @@ class TumbuhBerduaApp : Application() {
             return
         }
         container.createChatNotificationCoordinator(appScope)?.start()
+        container.locationSharingController.start()
         appScope.launch {
             runCatching {
                 val enabled = container.preferencesRepository.getEnabledReminderSlotsOnce()
