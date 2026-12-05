@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.performClick
 import com.Tumbuhbersama.config.TreeConfig
 import com.Tumbuhbersama.config.TreeStage
 import com.Tumbuhbersama.ui.components.BotanicalTreeWindow
@@ -18,6 +19,8 @@ import com.Tumbuhbersama.ui.components.GrowthReactionType
 import com.Tumbuhbersama.ui.components.TreeGrowthSnapshot
 import com.Tumbuhbersama.ui.components.computeGrowthStretchFactor
 import com.Tumbuhbersama.ui.components.computeStageMorphInScale
+import com.Tumbuhbersama.ui.components.computeTapScaleBounce
+import com.Tumbuhbersama.ui.components.computeTapSwayImpulse
 import com.Tumbuhbersama.ui.components.computeWithinStageScale
 import com.Tumbuhbersama.ui.components.evaluateTreeGrowthReaction
 import com.Tumbuhbersama.ui.theme.TumbuhBerduaTheme
@@ -142,5 +145,51 @@ class TreeGrowthAnimationTest {
         composeRule.onNodeWithTag("tree_growth_reaction_pill")
             .assertIsDisplayed()
             .assertTextEquals("Naik tahap! Pohon tumbuh ✨")
+    }
+
+    @Test
+    fun tapAnimationMath_producesSquashReboundAndVisibleSwayThenSettles() {
+        assertEquals(0f to 0f, computeTapScaleBounce(0f))
+        assertEquals(0f to 0f, computeTapScaleBounce(1f))
+        val (pressDx, pressDy) = computeTapScaleBounce(0.09f)
+        assertTrue(pressDx > 0.02f)
+        assertTrue(pressDy < -0.02f)
+
+        val (reboundDx, reboundDy) = computeTapScaleBounce(0.35f)
+        assertTrue(reboundDy > 0.04f)
+        assertTrue(reboundDx < -0.01f)
+
+        assertEquals(0f, computeTapSwayImpulse(0f), 0.0001f)
+        assertEquals(0f, computeTapSwayImpulse(1f), 0.0001f)
+        assertTrue(computeTapSwayImpulse(0.14f) > 5f)
+        assertTrue(computeTapSwayImpulse(0.42f) < -3f)
+    }
+
+    @Test
+    fun botanicalTreeWindow_handlesRapidTapsAndInvokesCallback() {
+        var tapCount = 0
+
+        composeRule.setContent {
+            TumbuhBerduaTheme {
+                BotanicalTreeWindow(
+                    stage = TreeStage.SPROUT,
+                    currentTime = LocalTime.of(8, 30),
+                    totalExp = 2L,
+                    animationsEnabledOverride = true,
+                    onTreeTap = { tapCount += 1 },
+                    modifier = Modifier.size(width = 178.dp, height = 218.dp),
+                )
+            }
+        }
+
+        val treeWindow = composeRule.onNodeWithTag("botanical_tree_window")
+        treeWindow.assertIsDisplayed()
+        treeWindow.performClick()
+        composeRule.mainClock.advanceTimeBy(120L)
+        treeWindow.performClick()
+        composeRule.mainClock.advanceTimeBy(950L)
+        composeRule.waitForIdle()
+
+        assertEquals(2, tapCount)
     }
 }

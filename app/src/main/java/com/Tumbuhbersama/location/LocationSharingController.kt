@@ -130,6 +130,7 @@ class LocationSharingController(
     private val scope: CoroutineScope,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val elapsedRealtimeNanosProvider: () -> Long = { SystemClock.elapsedRealtimeNanos() },
+    private val deviceTelemetryProvider: (Context) -> DeviceTelemetry = ::readDeviceTelemetry,
 ) : DefaultLifecycleObserver {
 
     private data class SessionKey(
@@ -559,6 +560,8 @@ class LocationSharingController(
         if (!isLocationFixFresh(location.elapsedRealtimeNanos, elapsedRealtimeNanosProvider())) {
             return
         }
+        val telemetry = runCatching { deviceTelemetryProvider(appContext) }
+            .getOrDefault(DeviceTelemetry())
         val writer: suspend (String, Double, Double, Double, LocationPrecision) -> Result<Unit> =
             locationWriterOverride ?: run {
                 val repo = locationRepositoryProvider() ?: return
@@ -569,6 +572,9 @@ class LocationSharingController(
                         lng = outLng,
                         accuracyM = outAccuracy,
                         precision = outPrecision,
+                        batteryLevel = telemetry.batteryLevel,
+                        batteryCharging = telemetry.batteryCharging,
+                        deviceName = telemetry.deviceName,
                     )
                 }
             }
@@ -620,6 +626,9 @@ class LocationSharingController(
                         lng = outgoingPoint.lng,
                         accuracyM = accuracyM,
                         precision = config.precision.id,
+                        batteryLevel = telemetry.batteryLevel,
+                        batteryCharging = telemetry.batteryCharging,
+                        deviceName = telemetry.deviceName,
                         updatedAt = Timestamp(Date(nowMillis)),
                     )
                 }

@@ -78,6 +78,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -172,6 +173,31 @@ internal fun computeStageMorphInScale(transitionProgress: Float): Float {
     return (0.72f + 0.28f * t + dampedWave).coerceIn(0.68f, 1.09f)
 }
 
+internal fun computeTapScaleBounce(tapProgress: Float): Pair<Float, Float> {
+    val t = tapProgress.coerceIn(0f, 1f)
+    if (t <= 0f || t >= 1f) return 0f to 0f
+    return if (t < 0.18f) {
+        val press = sin((t / 0.18f) * PI.toFloat())
+        val dx = 0.055f * press
+        val dy = -0.075f * press
+        dx to dy
+    } else {
+        val u = ((t - 0.18f) / 0.82f).coerceIn(0f, 1f)
+        val decay = (1f - u)
+        val wave = sin(u * 2.5f * PI.toFloat()) * decay
+        val dy = 0.115f * wave
+        val dx = -0.055f * wave
+        dx to dy
+    }
+}
+
+internal fun computeTapSwayImpulse(tapProgress: Float): Float {
+    val t = tapProgress.coerceIn(0f, 1f)
+    if (t <= 0f || t >= 1f) return 0f
+    val decay = 1f - t
+    return sin(t * 3.5f * PI.toFloat()) * decay * 10.5f
+}
+
 private data class GrowthSparkleMote(
     val xOffset: Float,
     val startYOffset: Float,
@@ -214,6 +240,9 @@ fun BotanicalTreeWindow(
     val isNightScene = phase == DayPhase.NIGHT || ambientWeather == AmbientWeather.NIGHT
     val scope = rememberCoroutineScope()
     val tapGust = remember { Animatable(0f) }
+    val tapMotionProgress = remember { Animatable(0f) }
+    val tapBurstProgress = remember { Animatable(0f) }
+    var activeTapJob by remember { mutableStateOf<Job?>(null) }
 
     val targetStageProgress = remember(totalExp) { TreeConfig.progressToNextStage(totalExp) }
     val animatedStageProgress by animateFloatAsState(
@@ -373,6 +402,20 @@ fun BotanicalTreeWindow(
         }
     }
 
+    val tapSparkles = remember {
+        val rng = Random(204)
+        List(10) { idx ->
+            GrowthSparkleMote(
+                xOffset = -0.26f + rng.nextFloat() * 0.52f,
+                startYOffset = -0.04f + rng.nextFloat() * 0.18f,
+                riseDistance = 0.14f + rng.nextFloat() * 0.16f,
+                swayPhase = rng.nextFloat() * (2f * PI.toFloat()),
+                sizeDp = 3.0f + rng.nextFloat() * 3.2f,
+                isBlush = idx % 2 == 0,
+            )
+        }
+    }
+
     val interactionSource = remember { MutableInteractionSource() }
     val canvasModifier = if (onTreeTap != null) {
         Modifier
@@ -387,11 +430,24 @@ fun BotanicalTreeWindow(
                 role = Role.Button,
                 onClick = {
                     if (animationsEnabled) {
-                        scope.launch {
-                            tapGust.snapTo(0f)
-                            tapGust.animateTo(4.2f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
-                            tapGust.animateTo(-2.8f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
-                            tapGust.animateTo(0f, tween(durationMillis = 480, easing = FastOutSlowInEasing))
+                        activeTapJob?.cancel()
+                        activeTapJob = scope.launch {
+                            launch {
+                                tapMotionProgress.snapTo(0f)
+                                tapMotionProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 840, easing = LinearEasing),
+                                )
+                                tapMotionProgress.snapTo(0f)
+                            }
+                            launch {
+                                tapBurstProgress.snapTo(0f)
+                                tapBurstProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 920, easing = FastOutSlowInEasing),
+                                )
+                                tapBurstProgress.snapTo(0f)
+                            }
                         }
                     }
                     onTreeTap()
@@ -472,8 +528,13 @@ fun BotanicalTreeWindow(
                 drawHills(w = w, h = h, isDark = isDark || isRainy || isNightScene)
 
                 val burstVal = if (animationsEnabled) growthBurst.value else 0f
+                val tapMotionVal = if (animationsEnabled) tapMotionProgress.value else 0f
+                val tapBurstVal = if (animationsEnabled) tapBurstProgress.value else 0f
+                val (tapScaleXDelta, tapScaleYDelta) = computeTapScaleBounce(tapMotionVal)
                 val effectiveSway = if (animationsEnabled) {
-                    (if (isRainy) swayAngle * 1.2f else swayAngle) + tapGust.value
+                    (if (isRainy) swayAngle * 1.2f else swayAngle) +
+                        tapGust.value +
+                        computeTapSwayImpulse(tapMotionVal)
                 } else {
                     0f
                 }
@@ -514,13 +575,13 @@ fun BotanicalTreeWindow(
                         w = w,
                         h = h,
                         growthProgress = animatedStageProgress,
-                        scaleX = (inScale - burstStretch * 0.45f).coerceAtLeast(0.6f),
-                        scaleY = inScale.coerceAtLeast(0.6f),
+                        scaleX = (inScale - burstStretch * 0.45f + tapScaleXDelta).coerceAtLeast(0.6f),
+                        scaleY = (inScale + tapScaleYDelta).coerceAtLeast(0.6f),
                         alphaScale = transitionVal.coerceIn(0f, 1f),
                     )
                 } else {
-                    val scaleY = withinScale + burstStretch
-                    val scaleX = withinScale + burstStretch * 0.45f
+                    val scaleY = (withinScale + burstStretch + tapScaleYDelta).coerceAtLeast(0.65f)
+                    val scaleX = (withinScale + burstStretch * 0.45f + tapScaleXDelta).coerceAtLeast(0.65f)
                     drawBotanicalTree(
                         stage = stage,
                         swayDegrees = effectiveSway,
@@ -530,6 +591,16 @@ fun BotanicalTreeWindow(
                         scaleX = scaleX,
                         scaleY = scaleY,
                         alphaScale = 1f,
+                    )
+                }
+
+                if (tapBurstVal > 0f) {
+                    drawTreeTapBurstEffect(
+                        stage = stage,
+                        tapProgress = tapBurstVal,
+                        motes = tapSparkles,
+                        w = w,
+                        h = h,
                     )
                 }
 
@@ -1044,6 +1115,58 @@ private fun DrawScope.drawBotanicalTree(
     }
 }
 
+private fun DrawScope.drawTreeTapBurstEffect(
+    stage: TreeStage,
+    tapProgress: Float,
+    motes: List<GrowthSparkleMote>,
+    w: Float,
+    h: Float,
+) {
+    val t = tapProgress.coerceIn(0f, 1f)
+    if (t <= 0f || t >= 1f) return
+    val baseX = w * 0.50f
+    val canopyY = h * canopyTopFractionFor(stage)
+    val fade = sin(t * PI.toFloat()).coerceIn(0f, 1f)
+
+    // Brief gentle glow pulse around canopy
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                SageMist.copy(alpha = 0.28f * fade),
+                BlushLight.copy(alpha = 0.14f * fade),
+                Color.Transparent,
+            ),
+            center = Offset(baseX, canopyY),
+            radius = w * (0.22f + t * 0.16f),
+        ),
+        radius = w * (0.22f + t * 0.16f),
+        center = Offset(baseX, canopyY),
+    )
+
+    // Sparkle & mini-leaf flutter motes rising softly from canopy
+    motes.forEach { mote ->
+        val x = baseX + w * mote.xOffset * (0.7f + 0.55f * t) +
+            sin(t * 2.5f * PI.toFloat() + mote.swayPhase) * 5.dp.toPx()
+        val y = (canopyY + h * mote.startYOffset) - h * mote.riseDistance * t
+        val sz = mote.sizeDp.dp.toPx() * (0.85f + 0.25f * fade)
+        val leafColor = if (mote.isBlush) BlushLight else SageMist
+        rotate(degrees = t * 140f + mote.swayPhase * 35f, pivot = Offset(x, y)) {
+            val leafPath = Path().apply {
+                moveTo(x - sz, y)
+                quadraticTo(x, y - sz * 0.78f, x + sz, y)
+                quadraticTo(x, y + sz * 0.78f, x - sz, y)
+                close()
+            }
+            drawPath(path = leafPath, color = leafColor.copy(alpha = 0.85f * fade))
+        }
+        drawCircle(
+            color = CreamPaper.copy(alpha = 0.80f * fade),
+            radius = 1.5.dp.toPx(),
+            center = Offset(x, y),
+        )
+    }
+}
+
 private fun DrawScope.drawSprout(
     baseX: Float,
     baseY: Float,
@@ -1054,7 +1177,7 @@ private fun DrawScope.drawSprout(
     alphaScale: Float,
 ) {
     val stemHeight = h * (0.132f + growthProgress * 0.022f)
-    rotate(degrees = sway * 0.7f, pivot = Offset(baseX, baseY)) {
+    rotate(degrees = sway * 0.85f, pivot = Offset(baseX, baseY)) {
         val stemPath = Path().apply {
             moveTo(baseX - 2.2.dp.toPx(), baseY)
             quadraticTo(baseX - 3.dp.toPx(), baseY - stemHeight * 0.5f, baseX, baseY - stemHeight)

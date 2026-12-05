@@ -18,6 +18,8 @@ object LocationConstants {
     const val MAX_ACCURACY_METERS = 5000.0
     const val STALE_AFTER_MILLIS = 15L * 60L * 1000L
     const val APPROX_GRID_METERS = 500.0
+    const val BATTERY_LEVEL_UNKNOWN = -1
+    const val MAX_DEVICE_NAME_CHARS = 48
     private const val EARTH_RADIUS_METERS = 6_371_000.0
     private const val METERS_PER_DEGREE_LAT = 111_320.0
     internal const val APPROX_LAT_STEP = APPROX_GRID_METERS / METERS_PER_DEGREE_LAT
@@ -49,6 +51,9 @@ data class SharedLocation(
     val lng: Double = 0.0,
     val accuracyM: Double = 0.0,
     val precision: String = LocationPrecision.EXACT.id,
+    val batteryLevel: Int = LocationConstants.BATTERY_LEVEL_UNKNOWN,
+    val batteryCharging: Boolean = false,
+    val deviceName: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     fun toLatLng(): LatLngPoint = LatLngPoint(lat = lat, lng = lng)

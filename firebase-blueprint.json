@@ -194,6 +194,18 @@
           "type": "string",
           "description": "Sharing precision mode: 'exact' or 'approx'"
         },
+        "batteryLevel": {
+          "type": "integer",
+          "description": "Device battery percentage (0-100, or -1 if unavailable)"
+        },
+        "batteryCharging": {
+          "type": "boolean",
+          "description": "Whether the device is currently charging"
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Formatted phone model name (0-48 characters)"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",

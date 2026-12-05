@@ -19,6 +19,8 @@ import com.Tumbuhbersama.location.CURRENT_LOCATION_TIMEOUT_MS
 import com.Tumbuhbersama.location.LOCATION_MAX_WRITE_INTERVAL_MS
 import com.Tumbuhbersama.location.LOCATION_UPDATE_INTERVAL_MS
 import com.Tumbuhbersama.location.MAX_LOCATION_FIX_AGE_NANOS
+import com.Tumbuhbersama.location.DeviceTelemetry
+import com.Tumbuhbersama.location.readDeviceTelemetry
 import com.google.android.gms.location.Priority
 import com.Tumbuhbersama.notifications.AppForegroundTracker
 import kotlinx.coroutines.CoroutineScope
@@ -137,7 +139,10 @@ class LocationSharingRobolectricTest {
 
             // Partner leaves -> paused becomes true + one-time notice emitted
             controller.setSession(uid, "K7M9P2", null)
-            delay(50)
+            repeat(40) {
+                if (controller.oneTimeNotice.value != null) return@repeat
+                delay(25)
+            }
             assertEquals("", controller.partnerUidFlow.value)
             assertTrue(prefs.getLocationSharingPausedOnce(uid))
             assertNotNull(controller.oneTimeNotice.value)
@@ -148,7 +153,10 @@ class LocationSharingRobolectricTest {
             prefs.setLocationSharingPaused(uid, false)
             controller.setSession(uid, "K7M9P2", "partner_bob")
             controller.setSession(uid, "K7M9P2", "partner_charlie")
-            delay(50)
+            repeat(40) {
+                if (controller.oneTimeNotice.value != null) return@repeat
+                delay(25)
+            }
             assertEquals("partner_charlie", controller.partnerUidFlow.value)
             assertTrue(prefs.getLocationSharingPausedOnce(uid))
             assertNotNull(controller.oneTimeNotice.value)
@@ -229,6 +237,57 @@ class LocationSharingRobolectricTest {
 
             controller.handleLocationFix(makeFix(ageNanos = MAX_LOCATION_FIX_AGE_NANOS + 10_000_000_000L))
             assertEquals(2, writeCount)
+        } finally {
+            AppForegroundTracker.onStop(owner)
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun handleLocationFix_recordsDeviceTelemetryOnLastSharedLocation() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        val currentElapsedNanos = 500_000_000_000L
+
+        try {
+            val controller = LocationSharingController(
+                appContext = app,
+                preferencesRepository = UserPreferencesRepository(app),
+                locationRepositoryProvider = { null },
+                scope = scope,
+                clockMillis = { 1_700_000_000_000L },
+                elapsedRealtimeNanosProvider = { currentElapsedNanos },
+                deviceTelemetryProvider = {
+                    DeviceTelemetry(
+                        batteryLevel = 78,
+                        batteryCharging = true,
+                        deviceName = "Samsung Galaxy S25",
+                    )
+                },
+            )
+            controller.locationWriterOverride = { _, _, _, _, _ -> Result.success(Unit) }
+            AppForegroundTracker.onStart(owner)
+            controller.setActiveConfigForTest("uid_1", "K7M9P2", "partner_1")
+
+            val fix = Location("fused").apply {
+                latitude = -6.2088
+                longitude = 106.8456
+                accuracy = 14f
+                elapsedRealtimeNanos = currentElapsedNanos - 2_000_000_000L
+            }
+            controller.handleLocationFix(fix)
+
+            val shared = controller.lastSharedLocation.value
+            assertNotNull(shared)
+            assertEquals(78, shared?.batteryLevel)
+            assertTrue(shared?.batteryCharging == true)
+            assertEquals("Samsung Galaxy S25", shared?.deviceName)
+
+            val readLocal = readDeviceTelemetry(app)
+            assertTrue(readLocal.deviceName.isNotBlank())
         } finally {
             AppForegroundTracker.onStop(owner)
             scope.cancel()

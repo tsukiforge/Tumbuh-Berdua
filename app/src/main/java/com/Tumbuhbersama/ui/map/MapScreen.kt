@@ -31,6 +31,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Battery2Bar
+import androidx.compose.material.icons.rounded.Battery5Bar
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryFull
+import androidx.compose.material.icons.rounded.BatteryUnknown
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.LocationOn
@@ -38,6 +45,7 @@ import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,7 +78,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -85,8 +95,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.Tumbuhbersama.data.model.LatLngPoint
+import com.Tumbuhbersama.data.model.LocationConstants
 import com.Tumbuhbersama.data.model.SharedLocation
 import com.Tumbuhbersama.data.model.haversineMeters
+import com.Tumbuhbersama.data.model.relativeTime
 import com.Tumbuhbersama.ui.theme.AvatarPastels
 import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
@@ -126,6 +138,11 @@ private const val PARTNER_MARKER_LAYER_ID = "partner_marker_layer"
 private const val ME_AVATAR_IMAGE_ID = "me_avatar_icon"
 private const val PARTNER_AVATAR_IMAGE_ID = "partner_avatar_icon"
 
+private enum class SelectedMapMarker {
+    PARTNER,
+    ME,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MapScreen(
@@ -142,7 +159,7 @@ fun MapScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var showPartnerSheet by remember { mutableStateOf(false) }
+    var selectedMarker by remember { mutableStateOf<SelectedMapMarker?>(null) }
     var styleReloadTrigger by remember { mutableIntStateOf(0) }
     var isStyleLoading by remember { mutableStateOf(true) }
     var styleLoadFailed by remember { mutableStateOf(false) }
@@ -257,7 +274,7 @@ fun MapScreen(
         }
     }
 
-    // Attach MapView readiness, style load failure, and partner marker tap handling once.
+    // Attach MapView readiness, style load failure, and tap detection for both partner & self pins.
     DisposableEffect(mapView) {
         val failListener = MapView.OnDidFailLoadingMapListener {
             if (loadedStyle == null) {
@@ -277,32 +294,56 @@ fun MapScreen(
             }
             map.addOnMapClickListener { clickedLatLng ->
                 val current = latestState
-                val partnerLoc = current.partnerLocation
-                if (!current.header.canShowPartnerMarker || partnerLoc == null) {
-                    return@addOnMapClickListener false
-                }
                 val screenPoint = map.projection.toScreenLocation(clickedLatLng)
-                val hitBoxSizePx = with(density) { 28.dp.toPx() }
+                val hitBoxSizePx = with(density) { 30.dp.toPx() }
                 val tapRect = RectF(
                     screenPoint.x - hitBoxSizePx,
                     screenPoint.y - hitBoxSizePx,
                     screenPoint.x + hitBoxSizePx,
                     screenPoint.y + hitBoxSizePx,
                 )
-                val hitFeature = map.queryRenderedFeatures(tapRect, PARTNER_LAYER_ID_COMPAT).isNotEmpty()
-                val partnerScreen = map.projection.toScreenLocation(
-                    LatLng(partnerLoc.lat, partnerLoc.lng),
-                )
-                val closeOnScreen = PointF(
-                    partnerScreen.x - screenPoint.x,
-                    partnerScreen.y - screenPoint.y,
-                ).length() <= hitBoxSizePx * 1.4f
 
-                if (hitFeature || closeOnScreen) {
-                    showPartnerSheet = true
-                    true
+                val partnerLoc = current.partnerLocation
+                val partnerVisible = current.header.canShowPartnerMarker && partnerLoc != null
+                val partnerDist = if (partnerVisible && partnerLoc != null) {
+                    val featureHit = map.queryRenderedFeatures(tapRect, PARTNER_MARKER_LAYER_ID).isNotEmpty()
+                    val partnerScreen = map.projection.toScreenLocation(
+                        LatLng(partnerLoc.lat, partnerLoc.lng),
+                    )
+                    val dist = PointF(
+                        partnerScreen.x - screenPoint.x,
+                        partnerScreen.y - screenPoint.y,
+                    ).length()
+                    if (featureHit || dist <= hitBoxSizePx * 1.45f) dist else Float.MAX_VALUE
                 } else {
-                    false
+                    Float.MAX_VALUE
+                }
+
+                val myPoint = current.myPoint
+                val meDist = if (myPoint != null) {
+                    val featureHit = map.queryRenderedFeatures(tapRect, ME_MARKER_LAYER_ID).isNotEmpty()
+                    val meScreen = map.projection.toScreenLocation(
+                        LatLng(myPoint.lat, myPoint.lng),
+                    )
+                    val dist = PointF(
+                        meScreen.x - screenPoint.x,
+                        meScreen.y - screenPoint.y,
+                    ).length()
+                    if (featureHit || dist <= hitBoxSizePx * 1.45f) dist else Float.MAX_VALUE
+                } else {
+                    Float.MAX_VALUE
+                }
+
+                when {
+                    partnerDist == Float.MAX_VALUE && meDist == Float.MAX_VALUE -> false
+                    partnerDist <= meDist -> {
+                        selectedMarker = SelectedMapMarker.PARTNER
+                        true
+                    }
+                    else -> {
+                        selectedMarker = SelectedMapMarker.ME
+                        true
+                    }
                 }
             }
             mapLibreMap = map
@@ -330,36 +371,46 @@ fun MapScreen(
         }
     }
 
-    // Keep avatar marker bitmaps synced with member names / avatar color indices.
+    // Keep Love8-style avatar + battery badge marker bitmaps synced with live telemetry.
+    val partnerBatteryLevel = state.partnerLocation?.batteryLevel ?: LocationConstants.BATTERY_LEVEL_UNKNOWN
+    val partnerBatteryCharging = state.partnerLocation?.batteryCharging ?: false
     LaunchedEffect(
         loadedStyle,
         state.myName,
         state.myAvatarColorIndex,
+        state.myBatteryLevel,
+        state.myBatteryCharging,
         state.partnerName,
         state.partnerAvatarColorIndex,
+        partnerBatteryLevel,
+        partnerBatteryCharging,
     ) {
         val style = loadedStyle ?: return@LaunchedEffect
-        val sizePx = with(density) { 44.dp.toPx() }.roundToInt().coerceAtLeast(64)
+        val avatarSizePx = with(density) { 44.dp.toPx() }.roundToInt().coerceAtLeast(64)
         val myColor = AvatarPastels[state.myAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)].toArgb()
         val partnerColor = AvatarPastels[state.partnerAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)].toArgb()
         style.addImage(
             ME_AVATAR_IMAGE_ID,
-            createAvatarMarkerBitmap(
+            createLove8MarkerBitmap(
                 initial = markerInitial(state.myName, "K"),
                 fillColor = myColor,
                 borderColor = borderColorArgb,
                 textColor = textColorArgb,
-                sizePx = sizePx,
+                avatarSizePx = avatarSizePx,
+                batteryLevel = state.myBatteryLevel,
+                batteryCharging = state.myBatteryCharging,
             ),
         )
         style.addImage(
             PARTNER_AVATAR_IMAGE_ID,
-            createAvatarMarkerBitmap(
+            createLove8MarkerBitmap(
                 initial = markerInitial(state.partnerName, "P"),
                 fillColor = partnerColor,
                 borderColor = borderColorArgb,
                 textColor = textColorArgb,
-                sizePx = sizePx,
+                avatarSizePx = avatarSizePx,
+                batteryLevel = partnerBatteryLevel,
+                batteryCharging = partnerBatteryCharging,
             ),
         )
     }
@@ -471,7 +522,7 @@ fun MapScreen(
                     .testTag("map_libre_view"),
             )
 
-            // Top Distance & Status Card
+            // Top Distance & Love8 Status Card
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
@@ -489,7 +540,7 @@ fun MapScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!state.header.distanceText.isNullOrBlank()) {
                         Row(
@@ -521,6 +572,42 @@ fun MapScreen(
                         },
                         modifier = Modifier.testTag("map_partner_status_text"),
                     )
+
+                    // Love8-style clickable quick member chips (tap partner or self)
+                    val partnerVisibleLoc = state.partnerLocation.takeIf { state.header.canShowPartnerMarker }
+                    if (partnerVisibleLoc != null || state.myPoint != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (partnerVisibleLoc != null) {
+                                MemberQuickStatusChip(
+                                    label = state.partnerName,
+                                    swatch = AvatarPastels[state.partnerAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)],
+                                    batteryLevel = partnerVisibleLoc.batteryLevel,
+                                    batteryCharging = partnerVisibleLoc.batteryCharging,
+                                    deviceName = partnerVisibleLoc.deviceName,
+                                    onClick = { selectedMarker = SelectedMapMarker.PARTNER },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("map_partner_quick_chip"),
+                                )
+                            }
+                            if (state.myPoint != null) {
+                                MemberQuickStatusChip(
+                                    label = "Kamu",
+                                    swatch = AvatarPastels[state.myAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)],
+                                    batteryLevel = state.myBatteryLevel,
+                                    batteryCharging = state.myBatteryCharging,
+                                    deviceName = state.myDeviceName,
+                                    onClick = { selectedMarker = SelectedMapMarker.ME },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("map_me_quick_chip"),
+                                )
+                            }
+                        }
+                    }
 
                     if (state.header.showSettingsHint && !state.header.settingsHintText.isNullOrBlank()) {
                         Surface(
@@ -703,16 +790,73 @@ fun MapScreen(
         }
     }
 
+    val activeSelection = selectedMarker
     val partnerLoc = state.partnerLocation
-    if (showPartnerSheet && state.header.canShowPartnerMarker && partnerLoc != null) {
+    val myPoint = state.myPoint
+
+    val sheetTarget: MarkerSheetModel? = when (activeSelection) {
+        SelectedMapMarker.PARTNER -> if (state.header.canShowPartnerMarker && partnerLoc != null) {
+            MarkerSheetModel(
+                isPartner = true,
+                displayName = state.partnerName,
+                initial = markerInitial(state.partnerName, "P"),
+                swatch = AvatarPastels[state.partnerAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)],
+                statusLine = state.header.partnerStatusText,
+                lat = partnerLoc.lat,
+                lng = partnerLoc.lng,
+                batteryLevel = partnerLoc.batteryLevel,
+                batteryCharging = partnerLoc.batteryCharging,
+                deviceName = partnerLoc.deviceName,
+                precisionSummary = formatPrecisionSummary(
+                    precision = partnerLoc.precision,
+                    accuracyM = partnerLoc.accuracyM,
+                    isLocalOnly = false,
+                ),
+            )
+        } else {
+            null
+        }
+        SelectedMapMarker.ME -> if (myPoint != null) {
+            val myStatusLine = if (state.myIsLocalOnly) {
+                "Lokasi lokal • berbagi mati"
+            } else if (state.myUpdatedAtMillis > 0L) {
+                "Kamu • diperbarui ${relativeTime(state.myUpdatedAtMillis)}"
+            } else {
+                "Kamu • sedang membagikan lokasi"
+            }
+            MarkerSheetModel(
+                isPartner = false,
+                displayName = "Kamu (${state.myName})",
+                initial = markerInitial(state.myName, "K"),
+                swatch = AvatarPastels[state.myAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex)],
+                statusLine = myStatusLine,
+                lat = myPoint.lat,
+                lng = myPoint.lng,
+                batteryLevel = state.myBatteryLevel,
+                batteryCharging = state.myBatteryCharging,
+                deviceName = state.myDeviceName,
+                precisionSummary = formatPrecisionSummary(
+                    precision = state.myPrecision,
+                    accuracyM = state.myAccuracyM,
+                    isLocalOnly = state.myIsLocalOnly,
+                ),
+            )
+        } else {
+            null
+        }
+        null -> null
+    }
+
+    if (sheetTarget != null) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val partnerSwatch = AvatarPastels[
-            state.partnerAvatarColorIndex.coerceIn(0, AvatarPastels.lastIndex),
-        ]
-        val coordsText = formatRoundedCoordinates(partnerLoc.lat, partnerLoc.lng)
+        val coordsText = formatRoundedCoordinates(sheetTarget.lat, sheetTarget.lng)
+        val batteryTint = batterySemanticColor(
+            batteryLevel = sheetTarget.batteryLevel,
+            batteryCharging = sheetTarget.batteryCharging,
+        )
 
         ModalBottomSheet(
-            onDismissRequest = { showPartnerSheet = false },
+            onDismissRequest = { selectedMarker = null },
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             modifier = Modifier.testTag("map_partner_bottom_sheet"),
@@ -722,7 +866,7 @@ fun MapScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
                     .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -730,116 +874,270 @@ fun MapScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(partnerSwatch),
+                            .background(sheetTarget.swatch),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = markerInitial(state.partnerName, "P"),
+                            text = sheetTarget.initial,
                             style = MaterialTheme.typography.titleMedium,
-                            color = androidx.compose.ui.graphics.Color.White,
+                            color = Color.White,
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = state.partnerName,
+                            text = sheetTarget.displayName,
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = state.header.partnerStatusText,
+                            text = sheetTarget.statusLine,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
+                    IconButton(
+                        onClick = {
+                            val map = mapLibreMap
+                            if (map != null) {
+                                map.animateCamera(
+                                    CameraUpdateFactory.newLatLngZoom(
+                                        LatLng(sheetTarget.lat, sheetTarget.lng),
+                                        16.0,
+                                    ),
+                                    600,
+                                )
+                            }
+                            selectedMarker = null
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .size(48.dp)
+                            .testTag("map_focus_marker_button"),
                     ) {
-                        Text(
-                            text = "Koordinat",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = coordsText,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("map_partner_coords_text"),
+                        Icon(
+                            imageVector = Icons.Rounded.CenterFocusStrong,
+                            contentDescription = "Fokus ke titik ini",
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
 
-                Button(
-                    onClick = {
-                        val launched = launchNavigationWithFallback(context, partnerLoc.lat, partnerLoc.lng)
-                        showPartnerSheet = false
-                        if (!launched) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Tidak ada aplikasi navigasi atau browser di perangkat ini.")
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("map_navigate_button"),
+                // Love8-style Battery & Phone Model status grid
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Directions,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Navigasi ke sini")
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("map_sheet_battery_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = batteryVectorFor(
+                                        batteryLevel = sheetTarget.batteryLevel,
+                                        batteryCharging = sheetTarget.batteryCharging,
+                                    ),
+                                    contentDescription = null,
+                                    tint = batteryTint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Baterai",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = formatBatteryStatusText(
+                                    batteryLevel = sheetTarget.batteryLevel,
+                                    batteryCharging = sheetTarget.batteryCharging,
+                                ),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("map_sheet_device_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Smartphone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Perangkat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = formatDeviceDisplayName(sheetTarget.deviceName),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
 
-                FilledTonalButton(
-                    onClick = {
-                        val launched = launchViewInMaps(
-                            context = context,
-                            lat = partnerLoc.lat,
-                            lng = partnerLoc.lng,
-                            label = state.partnerName,
-                        )
-                        showPartnerSheet = false
-                        if (!launched) {
-                            scope.launch {
-                                snackbarHostState.showSnackbar("Tidak ada aplikasi peta di perangkat ini.")
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("map_view_in_maps_button"),
+                // Precision & Coordinates summary
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Lihat di Maps")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Presisi",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = sheetTarget.precisionSummary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Koordinat",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = coordsText,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("map_partner_coords_text"),
+                            )
+                        }
+                    }
+                }
+
+                if (sheetTarget.isPartner) {
+                    Button(
+                        onClick = {
+                            val launched = launchNavigationWithFallback(context, sheetTarget.lat, sheetTarget.lng)
+                            selectedMarker = null
+                            if (!launched) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Tidak ada aplikasi navigasi atau browser di perangkat ini.")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("map_navigate_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Directions,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Navigasi ke sini")
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            val launched = launchViewInMaps(
+                                context = context,
+                                lat = sheetTarget.lat,
+                                lng = sheetTarget.lng,
+                                label = sheetTarget.displayName,
+                            )
+                            selectedMarker = null
+                            if (!launched) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Tidak ada aplikasi peta di perangkat ini.")
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("map_view_in_maps_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Map,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Lihat di Maps")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            selectedMarker = null
+                            onOpenSettings()
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("map_sheet_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Atur berbagi lokasi")
+                    }
                 }
 
                 OutlinedButton(
                     onClick = {
-                        val copied = copyCoordinatesToClipboard(context, partnerLoc.lat, partnerLoc.lng)
-                        showPartnerSheet = false
+                        val copied = copyCoordinatesToClipboard(context, sheetTarget.lat, sheetTarget.lng)
+                        selectedMarker = null
                         scope.launch {
                             snackbarHostState.showSnackbar("Koordinat disalin: $copied")
                         }
@@ -863,7 +1161,109 @@ fun MapScreen(
     }
 }
 
-private const val PARTNER_LAYER_ID_COMPAT = PARTNER_MARKER_LAYER_ID
+private data class MarkerSheetModel(
+    val isPartner: Boolean,
+    val displayName: String,
+    val initial: String,
+    val swatch: Color,
+    val statusLine: String,
+    val lat: Double,
+    val lng: Double,
+    val batteryLevel: Int,
+    val batteryCharging: Boolean,
+    val deviceName: String,
+    val precisionSummary: String,
+)
+
+@Composable
+private fun MemberQuickStatusChip(
+    label: String,
+    swatch: Color,
+    batteryLevel: Int,
+    batteryCharging: Boolean,
+    deviceName: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val badge = formatBatteryBadge(batteryLevel, batteryCharging)
+    val cleanDevice = deviceName.trim()
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(swatch),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (badge != null) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = batterySemanticColor(batteryLevel, batteryCharging),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                if (cleanDevice.isNotBlank()) {
+                    Text(
+                        text = cleanDevice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun batterySemanticColor(
+    batteryLevel: Int,
+    batteryCharging: Boolean,
+): Color = when {
+    batteryCharging -> Color(0xFF2E7D32)
+    batteryLevel in 0..15 -> MaterialTheme.colorScheme.error
+    batteryLevel in 16..25 -> Color(0xFFD97706)
+    else -> MaterialTheme.colorScheme.primary
+}
+
+private fun batteryVectorFor(
+    batteryLevel: Int,
+    batteryCharging: Boolean,
+): ImageVector = when {
+    batteryCharging -> Icons.Rounded.BatteryChargingFull
+    batteryLevel !in 0..100 -> Icons.Rounded.BatteryUnknown
+    batteryLevel <= 15 -> Icons.Rounded.BatteryAlert
+    batteryLevel <= 35 -> Icons.Rounded.Battery2Bar
+    batteryLevel <= 80 -> Icons.Rounded.Battery5Bar
+    else -> Icons.Rounded.BatteryFull
+}
 
 private fun ensureSourcesAndLayers(
     style: Style,
@@ -1016,45 +1416,98 @@ private fun fitCameraToMarkers(
     }
 }
 
-private fun createAvatarMarkerBitmap(
+private fun createLove8MarkerBitmap(
     initial: String,
     fillColor: Int,
     borderColor: Int,
     textColor: Int,
-    sizePx: Int,
+    avatarSizePx: Int,
+    batteryLevel: Int,
+    batteryCharging: Boolean,
 ): Bitmap {
-    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val badgeText = formatBatteryBadge(batteryLevel, batteryCharging)
+    val badgeHeight = if (badgeText != null) (avatarSizePx * 0.42f).roundToInt().coerceAtLeast(24) else 0
+    val widthPx = (avatarSizePx * 1.45f).roundToInt().coerceAtLeast(avatarSizePx)
+    val heightPx = avatarSizePx + if (badgeText != null) (badgeHeight * 0.68f).roundToInt() else 0
+
+    val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
-    val center = sizePx / 2f
-    val borderWidth = (sizePx * 0.09f).coerceAtLeast(3f)
+    val centerX = widthPx / 2f
+    val avatarCenterY = avatarSizePx / 2f
+    val avatarRadius = avatarSizePx / 2f
+    val borderWidth = (avatarSizePx * 0.09f).coerceAtLeast(3f)
     val shadowPad = borderWidth
 
     val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.argb(55, 0, 0, 0)
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(center, center + shadowPad * 0.35f, center - shadowPad * 0.4f, shadowPaint)
+    canvas.drawCircle(centerX, avatarCenterY + shadowPad * 0.35f, avatarRadius - shadowPad * 0.4f, shadowPaint)
 
     val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = borderColor
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(center, center, center - shadowPad * 0.6f, borderPaint)
+    canvas.drawCircle(centerX, avatarCenterY, avatarRadius - shadowPad * 0.6f, borderPaint)
 
     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = fillColor
         style = Paint.Style.FILL
     }
-    canvas.drawCircle(center, center, center - borderWidth - shadowPad * 0.6f, fillPaint)
+    canvas.drawCircle(centerX, avatarCenterY, avatarRadius - borderWidth - shadowPad * 0.6f, fillPaint)
 
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = textColor
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        textSize = sizePx * 0.42f
+        textSize = avatarSizePx * 0.42f
     }
-    val baseline = center - (textPaint.descent() + textPaint.ascent()) / 2f
-    canvas.drawText(initial, center, baseline, textPaint)
+    val baseline = avatarCenterY - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(initial, centerX, baseline, textPaint)
+
+    if (badgeText != null) {
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = badgeHeight * 0.56f
+        }
+        val measuredTextW = badgeTextPaint.measureText(badgeText)
+        val pillWidth = (measuredTextW + badgeHeight * 0.8f).coerceAtLeast(avatarSizePx * 0.72f)
+        val pillTop = heightPx - badgeHeight.toFloat() - 2f
+        val pillRect = RectF(
+            centerX - pillWidth / 2f,
+            pillTop,
+            centerX + pillWidth / 2f,
+            pillTop + badgeHeight,
+        )
+        val pillColor = when {
+            batteryCharging -> android.graphics.Color.rgb(46, 125, 50)
+            batteryLevel in 0..15 -> android.graphics.Color.rgb(198, 40, 40)
+            batteryLevel in 16..25 -> android.graphics.Color.rgb(217, 119, 6)
+            else -> android.graphics.Color.rgb(46, 58, 48)
+        }
+        val pillBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = borderColor
+            style = Paint.Style.FILL
+        }
+        val outerRect = RectF(
+            pillRect.left - 2.5f,
+            pillRect.top - 2.5f,
+            pillRect.right + 2.5f,
+            pillRect.bottom + 2.5f,
+        )
+        canvas.drawRoundRect(outerRect, badgeHeight / 2f, badgeHeight / 2f, pillBorderPaint)
+
+        val pillFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = pillColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(pillRect, badgeHeight / 2f, badgeHeight / 2f, pillFillPaint)
+
+        val badgeBaseline = pillRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+        canvas.drawText(badgeText, centerX, badgeBaseline, badgeTextPaint)
+    }
 
     return bitmap
 }

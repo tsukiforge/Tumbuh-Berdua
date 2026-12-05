@@ -10,15 +10,19 @@ import com.Tumbuhbersama.data.LocationRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.data.model.LatLngPoint
+import com.Tumbuhbersama.data.model.LocationConstants
+import com.Tumbuhbersama.data.model.LocationPrecision
 import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.data.model.SharedLocation
 import com.Tumbuhbersama.location.CURRENT_LOCATION_TIMEOUT_MS
+import com.Tumbuhbersama.location.DeviceTelemetry
 import com.Tumbuhbersama.location.LocationSharingController
 import com.Tumbuhbersama.location.LocationSharingStatus
 import com.Tumbuhbersama.location.hasAnyLocationPermission
 import com.Tumbuhbersama.location.hasConsentForCurrentPartner
 import com.Tumbuhbersama.location.isLocationFixFresh
 import com.Tumbuhbersama.location.isLocationServicesEnabled
+import com.Tumbuhbersama.location.readDeviceTelemetry
 import com.Tumbuhbersama.location.resolveLocationSharingStatus
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -41,6 +45,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class MyMapSnapshot(
+    val point: LatLngPoint,
+    val accuracyM: Double = 0.0,
+    val precision: String = LocationPrecision.EXACT.id,
+    val isLocalOnly: Boolean = true,
+    val updatedAtMillis: Long = 0L,
+)
+
 data class MapUiState(
     val roomCode: String = "",
     val hasPartnerInRoom: Boolean = false,
@@ -48,6 +60,13 @@ data class MapUiState(
     val myAvatarColorIndex: Int = 0,
     val myPoint: LatLngPoint? = null,
     val mySharingActive: Boolean = false,
+    val myAccuracyM: Double = 0.0,
+    val myPrecision: String = LocationPrecision.EXACT.id,
+    val myIsLocalOnly: Boolean = true,
+    val myUpdatedAtMillis: Long = 0L,
+    val myBatteryLevel: Int = LocationConstants.BATTERY_LEVEL_UNKNOWN,
+    val myBatteryCharging: Boolean = false,
+    val myDeviceName: String = "",
     val partnerName: String = "Pasangan",
     val partnerAvatarColorIndex: Int = 1,
     val partnerLocation: SharedLocation? = null,
@@ -78,7 +97,10 @@ class MapViewModel(
     private val normalizedRoomCode = roomCode.trim().uppercase()
     private val _fallbackRoom = MutableStateFlow<Room?>(null)
     private val _fetchedMySharedLocation = MutableStateFlow<SharedLocation?>(null)
-    private val _localMyPoint = MutableStateFlow<LatLngPoint?>(null)
+    private val _localMySnapshot = MutableStateFlow<MyMapSnapshot?>(null)
+    private val _localTelemetry = MutableStateFlow(
+        runCatching { readDeviceTelemetry(appContext) }.getOrDefault(DeviceTelemetry()),
+    )
     private val _refreshTick = MutableStateFlow(0)
     private val _clockTickMillis = MutableStateFlow(clockMillis())
 
@@ -177,17 +199,25 @@ class MapViewModel(
         initialValue = false,
     )
 
-    private val myPointFlow: StateFlow<LatLngPoint?> = combine(
+    private val mySnapshotFlow: StateFlow<MyMapSnapshot?> = combine(
         mySharingActiveFlow,
         locationSharingController.lastSharedLocation,
         _fetchedMySharedLocation,
-        _localMyPoint,
-    ) { sharingActive, controllerSharedDoc, fetchedSharedDoc, localPoint ->
+        _localMySnapshot,
+    ) { sharingActive, controllerSharedDoc, fetchedSharedDoc, localSnapshot ->
         if (sharingActive) {
             val sharedDoc = controllerSharedDoc?.takeIf { it.uid == currentUserId } ?: fetchedSharedDoc
-            sharedDoc?.toLatLng()
+            sharedDoc?.let {
+                MyMapSnapshot(
+                    point = it.toLatLng(),
+                    accuracyM = it.accuracyM,
+                    precision = it.precision,
+                    isLocalOnly = false,
+                    updatedAtMillis = it.updatedAtMillis(),
+                )
+            }
         } else {
-            localPoint
+            localSnapshot
         }
     }.stateIn(
         scope = viewModelScope,
@@ -198,16 +228,17 @@ class MapViewModel(
     private val partnerAndTimeFlow = combine(
         partnerLocationFlow,
         _clockTickMillis,
-    ) { partnerLoc, nowMs ->
-        partnerLoc to nowMs
+        _localTelemetry,
+    ) { partnerLoc, nowMs, telemetry ->
+        Triple(partnerLoc, nowMs, telemetry)
     }
 
     val uiState: StateFlow<MapUiState> = combine(
         effectiveRoomFlow,
         mySharingActiveFlow,
-        myPointFlow,
+        mySnapshotFlow,
         partnerAndTimeFlow,
-    ) { room, mySharingActive, myPoint, (partnerLoc, nowMs) ->
+    ) { room, mySharingActive, mySnapshot, (partnerLoc, nowMs, localTelemetry) ->
         val partnerUid = room?.memberUids
             ?.takeIf { it.size == 2 }
             ?.firstOrNull { it != currentUserId }
@@ -219,6 +250,7 @@ class MapViewModel(
         val partnerName = partnerMember?.nickname?.trim()?.ifBlank { null } ?: "Pasangan"
         val partnerColor = partnerMember?.avatarColorIndex?.toInt() ?: 1
         val effectivePartnerLoc = if (hasPartnerInRoom) partnerLoc else null
+        val myPoint = mySnapshot?.point
 
         val header = mapToMapHeaderPresentation(
             hasPartnerInRoom = hasPartnerInRoom,
@@ -235,6 +267,13 @@ class MapViewModel(
             myAvatarColorIndex = myColor,
             myPoint = myPoint,
             mySharingActive = mySharingActive,
+            myAccuracyM = mySnapshot?.accuracyM ?: 0.0,
+            myPrecision = mySnapshot?.precision ?: LocationPrecision.EXACT.id,
+            myIsLocalOnly = mySnapshot?.isLocalOnly ?: !mySharingActive,
+            myUpdatedAtMillis = mySnapshot?.updatedAtMillis ?: 0L,
+            myBatteryLevel = localTelemetry.batteryLevel,
+            myBatteryCharging = localTelemetry.batteryCharging,
+            myDeviceName = localTelemetry.deviceName,
             partnerName = partnerName,
             partnerAvatarColorIndex = partnerColor,
             partnerLocation = effectivePartnerLoc,
@@ -265,6 +304,8 @@ class MapViewModel(
             while (true) {
                 delay(CLOCK_TICK_MS)
                 _clockTickMillis.value = clockMillis()
+                _localTelemetry.value =
+                    runCatching { readDeviceTelemetry(appContext) }.getOrDefault(_localTelemetry.value)
             }
         }
     }
@@ -275,7 +316,7 @@ class MapViewModel(
                 .collect { sharingActive ->
                     if (sharingActive) {
                         cancelLocalLocationRequest()
-                        _localMyPoint.value = null
+                        _localMySnapshot.value = null
                         if (locationSharingController.lastSharedLocation.value == null) {
                             _fetchedMySharedLocation.value =
                                 locationRepository.getMyLocationOnce(normalizedRoomCode)
@@ -291,6 +332,8 @@ class MapViewModel(
     fun refreshEnvironment() {
         _refreshTick.value += 1
         _clockTickMillis.value = clockMillis()
+        _localTelemetry.value =
+            runCatching { readDeviceTelemetry(appContext) }.getOrDefault(_localTelemetry.value)
     }
 
     /**
@@ -300,7 +343,7 @@ class MapViewModel(
     @SuppressLint("MissingPermission")
     private fun fetchLocalOneShotPositionIfPermitted() {
         if (!hasAnyLocationPermission(appContext) || !isLocationServicesEnabled(appContext)) {
-            _localMyPoint.value = null
+            _localMySnapshot.value = null
             return
         }
         val client = fusedClient ?: return
@@ -313,7 +356,17 @@ class MapViewModel(
                         val lat = cached.latitude
                         val lng = cached.longitude
                         if (lat.isFinite() && lat in -90.0..90.0 && lng.isFinite() && lng in -180.0..180.0) {
-                            _localMyPoint.value = LatLngPoint(lat, lng)
+                            _localMySnapshot.value = MyMapSnapshot(
+                                point = LatLngPoint(lat, lng),
+                                accuracyM = if (cached.hasAccuracy() && cached.accuracy.isFinite()) {
+                                    cached.accuracy.toDouble().coerceAtLeast(0.0)
+                                } else {
+                                    0.0
+                                },
+                                precision = LocationPrecision.EXACT.id,
+                                isLocalOnly = true,
+                                updatedAtMillis = clockMillis(),
+                            )
                             return@addOnSuccessListener
                         }
                     }
@@ -354,7 +407,17 @@ class MapViewModel(
                     val lat = fresh.latitude
                     val lng = fresh.longitude
                     if (lat.isFinite() && lat in -90.0..90.0 && lng.isFinite() && lng in -180.0..180.0) {
-                        _localMyPoint.value = LatLngPoint(lat, lng)
+                        _localMySnapshot.value = MyMapSnapshot(
+                            point = LatLngPoint(lat, lng),
+                            accuracyM = if (fresh.hasAccuracy() && fresh.accuracy.isFinite()) {
+                                fresh.accuracy.toDouble().coerceAtLeast(0.0)
+                            } else {
+                                0.0
+                            },
+                            precision = LocationPrecision.EXACT.id,
+                            isLocalOnly = true,
+                            updatedAtMillis = clockMillis(),
+                        )
                     }
                 }
                 .addOnFailureListener {

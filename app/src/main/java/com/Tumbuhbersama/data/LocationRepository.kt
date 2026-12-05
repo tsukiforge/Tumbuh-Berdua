@@ -45,6 +45,9 @@ class LocationRepository(
         lng: Double,
         accuracyM: Double,
         precision: LocationPrecision = LocationPrecision.EXACT,
+        batteryLevel: Int = LocationConstants.BATTERY_LEVEL_UNKNOWN,
+        batteryCharging: Boolean = false,
+        deviceName: String = "",
     ): Result<Unit> {
         val code = roomCode.trim().uppercase()
         if (!code.matches(RoomRepository.ROOM_CODE_REGEX)) {
@@ -71,6 +74,12 @@ class LocationRepository(
         } else {
             accuracyM.coerceIn(0.0, LocationConstants.MAX_ACCURACY_METERS)
         }
+        val cleanBattery = if (batteryLevel in 0..100) {
+            batteryLevel
+        } else {
+            LocationConstants.BATTERY_LEVEL_UNKNOWN
+        }
+        val cleanDeviceName = deviceName.trim().take(LocationConstants.MAX_DEVICE_NAME_CHARS)
 
         var currentPath = "rooms/$code/${LocationConstants.LOCATIONS_SUBCOLLECTION}"
         return try {
@@ -83,6 +92,9 @@ class LocationRepository(
                 "lng" to point.lng,
                 "accuracyM" to effectiveAccuracyM,
                 "precision" to precision.id,
+                "batteryLevel" to cleanBattery,
+                "batteryCharging" to batteryCharging,
+                "deviceName" to cleanDeviceName,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             docRef.set(payload).await()

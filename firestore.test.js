@@ -362,13 +362,22 @@ test("Couple chat messages: strict room-member isolation, validation, read recei
   await assertFails(aliceDb.collection("rooms").doc(ROOM_CODE).collection("messages").get());
 });
 
-function createLocationPayload(db, uid, lat, lng, accuracyM = 18.5, precision = "exact") {
+function createLocationPayload(
+  db,
+  uid,
+  lat,
+  lng,
+  accuracyM = 18.5,
+  precision = "exact",
+  telemetry = { batteryLevel: 86, batteryCharging: true, deviceName: "Samsung Galaxy S25" }
+) {
   return {
     uid,
     lat,
     lng,
     accuracyM,
     precision,
+    ...telemetry,
     updatedAt: db.app.firebase.firestore.FieldValue.serverTimestamp(),
   };
 }
@@ -484,6 +493,46 @@ test("Location sharing: member write/read, non-member denied, no cross-user writ
       precision: "exact",
       updatedAt: new Date(Date.now() - 1000),
     })
+  );
+  // Out-of-range battery, non-boolean charging, oversized deviceName denied; 6-key legacy payload allowed
+  await assertFails(
+    aliceLocAsAlice.set(
+      createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact", {
+        batteryLevel: 101,
+        batteryCharging: false,
+        deviceName: "Pixel 8",
+      })
+    )
+  );
+  await assertFails(
+    aliceLocAsAlice.set(
+      createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact", {
+        batteryLevel: -2,
+        batteryCharging: false,
+        deviceName: "Pixel 8",
+      })
+    )
+  );
+  await assertFails(
+    aliceLocAsAlice.set(
+      createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact", {
+        batteryLevel: 75,
+        batteryCharging: "yes",
+        deviceName: "Pixel 8",
+      })
+    )
+  );
+  await assertFails(
+    aliceLocAsAlice.set(
+      createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact", {
+        batteryLevel: 75,
+        batteryCharging: false,
+        deviceName: "x".repeat(49),
+      })
+    )
+  );
+  await assertSucceeds(
+    aliceLocAsAlice.set(createLocationPayload(aliceDb, ALICE_UID, -6.2, 106.8, 10, "exact", {}))
   );
 
   // 5. Partner cannot delete owner's document, but owner can delete own document

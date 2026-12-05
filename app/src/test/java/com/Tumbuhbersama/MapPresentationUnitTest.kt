@@ -4,6 +4,11 @@ import com.Tumbuhbersama.data.model.LatLngPoint
 import com.Tumbuhbersama.data.model.LocationPrecision
 import com.Tumbuhbersama.data.model.SharedLocation
 import com.Tumbuhbersama.data.model.haversineMeters
+import com.Tumbuhbersama.location.formatDeviceModelName
+import com.Tumbuhbersama.ui.map.formatBatteryBadge
+import com.Tumbuhbersama.ui.map.formatBatteryStatusText
+import com.Tumbuhbersama.ui.map.formatDeviceDisplayName
+import com.Tumbuhbersama.ui.map.formatPrecisionSummary
 import com.Tumbuhbersama.ui.map.mapToMapHeaderPresentation
 import com.Tumbuhbersama.ui.map.markerInitial
 import com.google.firebase.Timestamp
@@ -159,5 +164,28 @@ class MapPresentationUnitTest {
         assertEquals("R", markerInitial("  rani", "P"))
         assertEquals("P", markerInitial("   ", "p"))
         assertEquals("?", markerInitial("", ""))
+    }
+
+    @Test
+    fun love8BatteryAndDeviceFormatters_formatCleanly() {
+        assertEquals("⚡86%", formatBatteryBadge(86, batteryCharging = true))
+        assertEquals("42%", formatBatteryBadge(42, batteryCharging = false))
+        assertNull(formatBatteryBadge(-1, batteryCharging = false))
+
+        assertEquals("86% • Mengisi daya", formatBatteryStatusText(86, batteryCharging = true))
+        assertEquals("42%", formatBatteryStatusText(42, batteryCharging = false))
+        assertEquals("Tidak tersedia", formatBatteryStatusText(-1, batteryCharging = true))
+
+        assertEquals("Samsung Galaxy S25", formatDeviceDisplayName("  Samsung Galaxy S25  "))
+        assertEquals("Perangkat tidak diketahui", formatDeviceDisplayName("   "))
+
+        assertEquals("Samsung Galaxy S25", formatDeviceModelName("samsung", "Galaxy S25"))
+        assertEquals("Google Pixel 8", formatDeviceModelName("Google", "Google Pixel 8"))
+        assertEquals("Samsung SM-S931B", formatDeviceModelName("samsung", "SM-S931B"))
+        assertEquals("Perangkat Android", formatDeviceModelName("", ""))
+
+        assertEquals("Hanya di perangkatmu (berbagi mati)", formatPrecisionSummary("exact", 15.0, isLocalOnly = true))
+        assertEquals("Perkiraan (±500 m)", formatPrecisionSummary("approx", 500.0, isLocalOnly = false))
+        assertEquals("Tepat (±12 m)", formatPrecisionSummary("exact", 12.4, isLocalOnly = false))
     }
 }

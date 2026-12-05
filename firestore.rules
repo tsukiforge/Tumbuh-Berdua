@@ -278,6 +278,9 @@ service cloud.firestore {
                  'lng',
                  'accuracyM',
                  'precision',
+                 'batteryLevel',
+                 'batteryCharging',
+                 'deviceName',
                  'updatedAt'
                ]) &&
                data.keys().hasAll([
@@ -302,6 +305,11 @@ service cloud.firestore {
                data.accuracyM <= 5000 &&
                data.precision is string &&
                data.precision in ['exact', 'approx'] &&
+               (!('batteryLevel' in data) ||
+                (data.batteryLevel is int && data.batteryLevel >= -1 && data.batteryLevel <= 100)) &&
+               (!('batteryCharging' in data) || data.batteryCharging is bool) &&
+               (!('deviceName' in data) ||
+                (data.deviceName is string && data.deviceName.size() <= 48)) &&
                data.updatedAt is timestamp &&
                data.updatedAt == request.time;
       }
