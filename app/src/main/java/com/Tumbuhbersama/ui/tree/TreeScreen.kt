@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
@@ -118,6 +119,7 @@ fun TreeScreen(
     roomCode: String,
     viewModel: TreeViewModel,
     onOpenChat: () -> Unit,
+    onOpenMap: () -> Unit = {},
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onRoomUnavailable: () -> Unit,
@@ -358,6 +360,7 @@ fun TreeScreen(
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
                             onOpenChat = onOpenChat,
+                            onOpenMap = onOpenMap,
                             onOpenProfile = onOpenProfile,
                             onOpenSettings = onOpenSettings,
                         )
@@ -404,6 +407,7 @@ private fun TreeMainContent(
     onPressWakeUp: () -> Unit,
     onUpgradeMessage: (String) -> Unit,
     onOpenChat: () -> Unit,
+    onOpenMap: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -662,6 +666,11 @@ private fun TreeMainContent(
             onOpenChat = onOpenChat,
         )
 
+        // Peta Kita Map Entry Card
+        CoupleMapEntryCard(
+            onOpenMap = onOpenMap,
+        )
+
         // Milestones visual badge
         MilestoneBadgeCard(
             milestone = activeMilestone,
@@ -875,6 +884,72 @@ private fun CoupleChatEntryCard(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = "Buka obrolan",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CoupleMapEntryCard(
+    onOpenMap: () -> Unit,
+) {
+    Surface(
+        onClick = onOpenMap,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        ),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tree_open_map_button"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Map,
+                    contentDescription = "Peta Kita",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Peta Kita",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Lihat jarak dan lokasi terakhir berdua",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Buka Peta Kita",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }

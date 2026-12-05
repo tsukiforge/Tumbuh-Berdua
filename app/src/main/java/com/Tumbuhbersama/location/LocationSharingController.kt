@@ -15,15 +15,20 @@ import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
 import com.Tumbuhbersama.data.model.LatLngPoint
 import com.Tumbuhbersama.data.model.LocationPrecision
+import com.Tumbuhbersama.data.model.SharedLocation
 import com.Tumbuhbersama.data.model.approximate
 import com.Tumbuhbersama.data.model.haversineMeters
 import com.Tumbuhbersama.notifications.AppForegroundTracker
+import com.google.firebase.Timestamp
+import java.util.Date
+import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,11 +43,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 const val LOCATION_UPDATE_INTERVAL_MS = 60_000L
-const val LOCATION_MIN_UPDATE_DISTANCE_METERS = 50f
 const val LOCATION_MIN_WRITE_DISTANCE_METERS = 50.0
 const val LOCATION_MAX_WRITE_INTERVAL_MS = 2L * 60L * 1000L
 const val MAX_LOCATION_FIX_AGE_NANOS = 2L * 60L * 1_000_000_000L
 const val MAX_SEED_ACCURACY_METERS = 1000f
+const val CURRENT_LOCATION_TIMEOUT_MS = 10_000L
 
 /**
  * Pure gate deciding whether a new location fix should be persisted to Firestore.
@@ -160,6 +165,9 @@ class LocationSharingController(
     private val _oneTimeNotice = MutableStateFlow<String?>(null)
     val oneTimeNotice: StateFlow<String?> = _oneTimeNotice.asStateFlow()
 
+    private val _lastSharedLocation = MutableStateFlow<SharedLocation?>(null)
+    val lastSharedLocation: StateFlow<SharedLocation?> = _lastSharedLocation.asStateFlow()
+
     private val _environmentTick = MutableStateFlow(0)
 
     @Volatile
@@ -181,6 +189,17 @@ class LocationSharingController(
     private var lastWrittenPoint: LatLngPoint? = null
     private var lastWrittenAtMillis: Long = 0L
     private var lastHandledConsentMismatchKey: String = ""
+
+    private val currentLocationLock = Any()
+    private var currentLocationTokenSource: CancellationTokenSource? = null
+
+    internal var locationWriterOverride: (suspend (
+        roomCode: String,
+        lat: Double,
+        lng: Double,
+        accuracyM: Double,
+        precision: LocationPrecision,
+    ) -> Result<Unit>)? = null
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -265,6 +284,7 @@ class LocationSharingController(
             lastWrittenPoint = null
             lastWrittenAtMillis = 0L
         }
+        _lastSharedLocation.value = null
     }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -416,13 +436,7 @@ class LocationSharingController(
         val client = fusedClient ?: return
         if (!hasAnyLocationPermission(appContext)) return
 
-        val request = LocationRequest.Builder(
-            Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-            LOCATION_UPDATE_INTERVAL_MS,
-        )
-            .setMinUpdateDistanceMeters(LOCATION_MIN_UPDATE_DISTANCE_METERS)
-            .setMinUpdateIntervalMillis(LOCATION_UPDATE_INTERVAL_MS)
-            .build()
+        val request = buildLocationRequest()
 
         mainHandler.post {
             if (activeConfig == null) return@post
@@ -435,26 +449,86 @@ class LocationSharingController(
                 }
             }
             runCatching {
-                client.lastLocation.addOnSuccessListener { cachedLocation ->
-                    if (cachedLocation != null && activeConfig != null) {
-                        val freshEnoughToSeed = shouldSeedLastLocation(
-                            locationElapsedRealtimeNanos = cachedLocation.elapsedRealtimeNanos,
-                            nowElapsedRealtimeNanos = elapsedRealtimeNanosProvider(),
-                            hasAccuracy = cachedLocation.hasAccuracy(),
-                            accuracyMeters = cachedLocation.accuracy,
-                        )
-                        if (freshEnoughToSeed) {
+                client.lastLocation
+                    .addOnSuccessListener { cachedLocation ->
+                        if (activeConfig == null) return@addOnSuccessListener
+                        if (cachedLocation != null &&
+                            shouldSeedLastLocation(
+                                locationElapsedRealtimeNanos = cachedLocation.elapsedRealtimeNanos,
+                                nowElapsedRealtimeNanos = elapsedRealtimeNanosProvider(),
+                                hasAccuracy = cachedLocation.hasAccuracy(),
+                                accuracyMeters = cachedLocation.accuracy,
+                            )
+                        ) {
                             handleLocationFix(cachedLocation)
+                        } else {
+                            requestOneFreshLocation(client)
                         }
                     }
+                    .addOnFailureListener {
+                        if (activeConfig != null) {
+                            requestOneFreshLocation(client)
+                        }
+                    }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestOneFreshLocation(client: FusedLocationProviderClient) {
+        if (activeConfig == null || !hasAnyLocationPermission(appContext)) return
+        val tokenSource = synchronized(currentLocationLock) {
+            currentLocationTokenSource?.cancel()
+            CancellationTokenSource().also { currentLocationTokenSource = it }
+        }
+        val currentRequest = buildCurrentLocationRequest()
+        runCatching {
+            client.getCurrentLocation(currentRequest, tokenSource.token)
+                .addOnSuccessListener { freshLocation ->
+                    synchronized(currentLocationLock) {
+                        if (currentLocationTokenSource === tokenSource) {
+                            currentLocationTokenSource = null
+                        }
+                    }
+                    if (freshLocation != null && activeConfig != null) {
+                        handleLocationFix(freshLocation)
+                    }
+                }
+                .addOnFailureListener {
+                    synchronized(currentLocationLock) {
+                        if (currentLocationTokenSource === tokenSource) {
+                            currentLocationTokenSource = null
+                        }
+                    }
+                }
+                .addOnCanceledListener {
+                    synchronized(currentLocationLock) {
+                        if (currentLocationTokenSource === tokenSource) {
+                            currentLocationTokenSource = null
+                        }
+                    }
+                }
+        }.onFailure {
+            synchronized(currentLocationLock) {
+                if (currentLocationTokenSource === tokenSource) {
+                    currentLocationTokenSource = null
                 }
             }
         }
     }
 
+    private fun cancelPendingCurrentLocation() {
+        synchronized(currentLocationLock) {
+            currentLocationTokenSource?.cancel()
+            currentLocationTokenSource = null
+        }
+    }
+
     private fun stopLocationUpdatesNow() {
+        cancelPendingCurrentLocation()
         val client = fusedClient ?: return
         mainHandler.post {
+            cancelPendingCurrentLocation()
             if (!updatesRegistered) return@post
             runCatching {
                 client.removeLocationUpdates(locationCallback)
@@ -465,13 +539,39 @@ class LocationSharingController(
         }
     }
 
+    internal fun setActiveConfigForTest(
+        uid: String,
+        roomCode: String,
+        partnerUid: String,
+        precision: LocationPrecision = LocationPrecision.EXACT,
+    ) {
+        activeConfig = ActiveConfig(
+            uid = uid,
+            roomCode = roomCode,
+            partnerUid = partnerUid,
+            precision = precision,
+        )
+    }
+
     internal fun handleLocationFix(location: Location) {
         val config = activeConfig ?: return
         if (!AppForegroundTracker.isForeground.value) return
         if (!isLocationFixFresh(location.elapsedRealtimeNanos, elapsedRealtimeNanosProvider())) {
             return
         }
-        val repo = locationRepositoryProvider() ?: return
+        val writer: suspend (String, Double, Double, Double, LocationPrecision) -> Result<Unit> =
+            locationWriterOverride ?: run {
+                val repo = locationRepositoryProvider() ?: return
+                { code, outLat, outLng, outAccuracy, outPrecision ->
+                    repo.updateMyLocation(
+                        roomCode = code,
+                        lat = outLat,
+                        lng = outLng,
+                        accuracyM = outAccuracy,
+                        precision = outPrecision,
+                    )
+                }
+            }
 
         val lat = location.latitude
         val lng = location.longitude
@@ -500,14 +600,30 @@ class LocationSharingController(
         }
 
         scope.launch {
-            val result = repo.updateMyLocation(
-                roomCode = config.roomCode,
-                lat = outgoingPoint.lat,
-                lng = outgoingPoint.lng,
-                accuracyM = accuracyM,
-                precision = config.precision,
+            val result = writer(
+                config.roomCode,
+                outgoingPoint.lat,
+                outgoingPoint.lng,
+                accuracyM,
+                config.precision,
             )
-            if (result.isFailure) {
+            if (result.isSuccess) {
+                val activeNow = activeConfig
+                if (activeNow != null &&
+                    activeNow.uid == config.uid &&
+                    activeNow.roomCode == config.roomCode
+                ) {
+                    _lastSharedLocation.value = SharedLocation(
+                        id = config.uid,
+                        uid = config.uid,
+                        lat = outgoingPoint.lat,
+                        lng = outgoingPoint.lng,
+                        accuracyM = accuracyM,
+                        precision = config.precision.id,
+                        updatedAt = Timestamp(Date(nowMillis)),
+                    )
+                }
+            } else {
                 synchronized(writeStateLock) {
                     if (lastWrittenAtMillis == nowMillis && lastWrittenPoint == outgoingPoint) {
                         lastWrittenPoint = previousPoint
@@ -518,7 +634,23 @@ class LocationSharingController(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "LocationSharingCtrl"
+
+        fun buildLocationRequest(): LocationRequest =
+            LocationRequest.Builder(
+                Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                LOCATION_UPDATE_INTERVAL_MS,
+            )
+                .setMinUpdateDistanceMeters(0f)
+                .setMinUpdateIntervalMillis(LOCATION_UPDATE_INTERVAL_MS)
+                .build()
+
+        fun buildCurrentLocationRequest(): CurrentLocationRequest =
+            CurrentLocationRequest.Builder()
+                .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                .setMaxUpdateAgeMillis(0L)
+                .setDurationMillis(CURRENT_LOCATION_TIMEOUT_MS)
+                .build()
     }
 }

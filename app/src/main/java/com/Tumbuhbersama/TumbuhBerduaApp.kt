@@ -8,6 +8,7 @@ import com.Tumbuhbersama.data.ChatRepository
 import com.Tumbuhbersama.data.LocationRepository
 import com.Tumbuhbersama.data.RoomRepository
 import com.Tumbuhbersama.data.UserPreferencesRepository
+import com.Tumbuhbersama.data.model.Room
 import com.Tumbuhbersama.location.LocationSharingController
 import com.Tumbuhbersama.notifications.AppForegroundTracker
 import com.Tumbuhbersama.notifications.ChatNotificationCoordinator
@@ -19,6 +20,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
@@ -59,6 +61,7 @@ class AppContainer(application: Application) {
     }
     val locationRepository: LocationRepository
         get() = checkNotNull(locationRepositoryOrNull) { "Konfigurasi Firebase belum terpasang." }
+    val activeRoomFlow = MutableStateFlow<Room?>(null)
     private val locationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val locationSharingController: LocationSharingController by lazy {
         LocationSharingController(

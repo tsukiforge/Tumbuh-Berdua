@@ -51,6 +51,8 @@ import com.Tumbuhbersama.ui.components.BannerState
 import com.Tumbuhbersama.ui.components.InAppMessageBanner
 import com.Tumbuhbersama.ui.home.HomeScreen
 import com.Tumbuhbersama.ui.home.HomeViewModel
+import com.Tumbuhbersama.ui.map.MapScreen
+import com.Tumbuhbersama.ui.map.MapViewModel
 import com.Tumbuhbersama.ui.preview.GuestPreviewScreen
 import com.Tumbuhbersama.ui.profile.ProfileScreen
 import com.Tumbuhbersama.ui.profile.ProfileViewModel
@@ -78,6 +80,9 @@ data class TreeRoute(val roomCode: String)
 
 @Serializable
 data class ChatRoute(val roomCode: String)
+
+@Serializable
+data class MapRoute(val roomCode: String)
 
 @Serializable
 object SettingsRoute
@@ -295,12 +300,14 @@ private fun AuthenticatedNavHost(
     LaunchedEffect(currentUserId, savedRoomCode) {
         if (savedRoomCode.isNullOrBlank()) {
             app.container.locationSharingController.setSession(currentUserId, "", null)
+            app.container.activeRoomFlow.value = null
         }
     }
 
     DisposableEffect(currentUserId) {
         onDispose {
             app.container.locationSharingController.setSession("", "", null)
+            app.container.activeRoomFlow.value = null
         }
     }
 
@@ -428,6 +435,7 @@ private fun AuthenticatedNavHost(
                             chatMessagesHub = application.container.chatMessagesHub,
                             locationRepository = application.container.locationRepositoryOrNull,
                             locationSharingController = application.container.locationSharingController,
+                            activeRoomSink = application.container.activeRoomFlow,
                         )
                     }
                 },
@@ -436,6 +444,7 @@ private fun AuthenticatedNavHost(
                 roomCode = route.roomCode,
                 viewModel = treeViewModel,
                 onOpenChat = { navController.navigate(ChatRoute(route.roomCode)) },
+                onOpenMap = { navController.navigate(MapRoute(route.roomCode)) },
                 onOpenProfile = { navController.navigate(ProfileRoute) },
                 onOpenSettings = { navController.navigate(SettingsRoute) },
                 onRoomUnavailable = {
@@ -443,6 +452,33 @@ private fun AuthenticatedNavHost(
                         popUpTo(0) { inclusive = true }
                     }
                 },
+            )
+        }
+
+        composable<MapRoute> { backStackEntry ->
+            val route = backStackEntry.toRoute<MapRoute>()
+            val mapViewModel: MapViewModel = viewModel(
+                key = "map_${currentUserId}_${route.roomCode}",
+                factory = viewModelFactory {
+                    initializer {
+                        val application = checkNotNull(this[APPLICATION_KEY]) as TumbuhBerduaApp
+                        MapViewModel(
+                            appContext = application.applicationContext,
+                            roomCode = route.roomCode,
+                            currentUserId = currentUserId,
+                            roomRepository = application.container.roomRepository,
+                            locationRepository = application.container.locationRepository,
+                            preferencesRepository = application.container.preferencesRepository,
+                            locationSharingController = application.container.locationSharingController,
+                            activeRoomFlow = application.container.activeRoomFlow,
+                        )
+                    }
+                },
+            )
+            MapScreen(
+                viewModel = mapViewModel,
+                onNavigateBack = { navController.popBackStack() },
+                onOpenSettings = { navController.navigate(SettingsRoute) },
             )
         }
 

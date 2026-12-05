@@ -113,6 +113,7 @@ class TreeViewModel(
     private val chatMessagesHub: ChatMessagesHub = ChatMessagesHub(chatRepository),
     private val locationRepository: LocationRepository? = null,
     private val locationSharingController: LocationSharingController? = null,
+    private val activeRoomSink: MutableStateFlow<Room?>? = null,
 ) : ViewModel() {
 
     private val _currentTime = MutableStateFlow(LocalTime.now())
@@ -270,12 +271,14 @@ class TreeViewModel(
                     // Best-effort delete any location doc in the orphaned room before dropping the code.
                     runCatching { locationRepository?.stopSharing(roomCode) }
                         .onFailure { if (it is CancellationException) throw it }
+                    activeRoomSink?.value = null
                     locationSharingController?.setSession(currentUserId, "", null)
                     locationSharingController?.resetWriteCursor()
                     preferencesRepository.clearRoomCode(currentUserId)
                 }
                 if (state is RoomUiState.Ready) {
                     val room = state.room
+                    activeRoomSink?.value = room
                     val partnerUid = room.memberUids
                         .takeIf { it.size == 2 }
                         ?.firstOrNull { it != currentUserId }
@@ -487,6 +490,7 @@ class TreeViewModel(
         viewModelScope.launch {
             runCatching { locationRepository?.stopSharing(roomCode) }
                 .onFailure { if (it is CancellationException) throw it }
+            activeRoomSink?.value = null
             locationSharingController?.setSession(currentUserId, "", null)
             locationSharingController?.resetWriteCursor()
             preferencesRepository.clearRoomCode(currentUserId)

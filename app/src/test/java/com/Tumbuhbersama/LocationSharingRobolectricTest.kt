@@ -14,6 +14,12 @@ import com.Tumbuhbersama.location.LocationSharingController
 import com.Tumbuhbersama.location.computeLocationPermissionState
 import com.Tumbuhbersama.location.hasAnyLocationPermission
 import com.Tumbuhbersama.location.isLocationServicesEnabled
+import android.location.Location
+import com.Tumbuhbersama.location.CURRENT_LOCATION_TIMEOUT_MS
+import com.Tumbuhbersama.location.LOCATION_MAX_WRITE_INTERVAL_MS
+import com.Tumbuhbersama.location.LOCATION_UPDATE_INTERVAL_MS
+import com.Tumbuhbersama.location.MAX_LOCATION_FIX_AGE_NANOS
+import com.google.android.gms.location.Priority
 import com.Tumbuhbersama.notifications.AppForegroundTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +155,83 @@ class LocationSharingRobolectricTest {
         } finally {
             scope.cancel()
             prefs.clearUserData(uid)
+        }
+    }
+
+    @Test
+    fun locationRequestConfigs_matchStationaryAndFreshFixRequirements() {
+        val request = LocationSharingController.buildLocationRequest()
+        assertEquals(0f, request.minUpdateDistanceMeters, 0f)
+        assertEquals(LOCATION_UPDATE_INTERVAL_MS, request.intervalMillis)
+        assertEquals(Priority.PRIORITY_BALANCED_POWER_ACCURACY, request.priority)
+
+        val currentRequest = LocationSharingController.buildCurrentLocationRequest()
+        assertEquals(Priority.PRIORITY_BALANCED_POWER_ACCURACY, currentRequest.priority)
+        assertEquals(0L, currentRequest.maxUpdateAgeMillis)
+        assertEquals(CURRENT_LOCATION_TIMEOUT_MS, currentRequest.durationMillis)
+    }
+
+    @Test
+    fun handleLocationFix_writesStationaryUserInitiallyAndAfterTwoMinutes_dropsStaleFixes() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        var currentWallMillis = 1_700_000_000_000L
+        var currentElapsedNanos = 500_000_000_000L
+        var writeCount = 0
+
+        try {
+            val controller = LocationSharingController(
+                appContext = app,
+                preferencesRepository = UserPreferencesRepository(app),
+                locationRepositoryProvider = { null },
+                scope = scope,
+                clockMillis = { currentWallMillis },
+                elapsedRealtimeNanosProvider = { currentElapsedNanos },
+            )
+            controller.locationWriterOverride = { _, _, _, _, _ ->
+                writeCount += 1
+                Result.success(Unit)
+            }
+            AppForegroundTracker.onStart(owner)
+            controller.setActiveConfigForTest("uid_1", "K7M9P2", "partner_1")
+
+            fun makeFix(ageNanos: Long): Location = Location("fused").apply {
+                latitude = -6.2088
+                longitude = 106.8456
+                accuracy = 20f
+                elapsedRealtimeNanos = currentElapsedNanos - ageNanos
+            }
+
+            // Initial stationary fix -> writes (1)
+            controller.handleLocationFix(makeFix(ageNanos = 5_000_000_000L))
+            assertEquals(1, writeCount)
+
+            // 60 seconds later, still stationary -> throttled (still 1)
+            currentWallMillis += 60_000L
+            currentElapsedNanos += 60_000_000_000L
+            controller.handleLocationFix(makeFix(ageNanos = 1_000_000_000L))
+            assertEquals(1, writeCount)
+
+            // > 2 minutes later, still stationary -> writes again (2)
+            currentWallMillis += LOCATION_MAX_WRITE_INTERVAL_MS - 60_000L + 1L
+            currentElapsedNanos += (LOCATION_MAX_WRITE_INTERVAL_MS - 60_000L + 1L) * 1_000_000L
+            controller.handleLocationFix(makeFix(ageNanos = 1_000_000_000L))
+            assertEquals(2, writeCount)
+
+            // Another > 2 minutes later, but incoming fix itself is >= 2 minutes old -> dropped (still 2)
+            currentWallMillis += LOCATION_MAX_WRITE_INTERVAL_MS + 5_000L
+            currentElapsedNanos += (LOCATION_MAX_WRITE_INTERVAL_MS + 5_000L) * 1_000_000L
+            controller.handleLocationFix(makeFix(ageNanos = MAX_LOCATION_FIX_AGE_NANOS))
+            assertEquals(2, writeCount)
+
+            controller.handleLocationFix(makeFix(ageNanos = MAX_LOCATION_FIX_AGE_NANOS + 10_000_000_000L))
+            assertEquals(2, writeCount)
+        } finally {
+            AppForegroundTracker.onStop(owner)
+            scope.cancel()
         }
     }
 }

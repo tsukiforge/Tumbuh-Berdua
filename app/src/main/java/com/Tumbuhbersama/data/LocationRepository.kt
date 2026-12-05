@@ -115,6 +115,29 @@ class LocationRepository(
         }
     }
 
+    suspend fun getMyLocationOnce(roomCode: String): SharedLocation? {
+        val code = roomCode.trim().uppercase()
+        if (!code.matches(RoomRepository.ROOM_CODE_REGEX)) return null
+        val uid = auth.currentUser?.uid ?: return null
+        val docRef = locationsCollection(code).document(uid)
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                null
+            } else {
+                snap.toObject(
+                    SharedLocation::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            null
+        }
+    }
+
     fun observePartnerLocation(roomCode: String, partnerUid: String): Flow<SharedLocation?> = flow {
         val uid = requireUserId()
         val normalized = roomCode.trim().uppercase()
